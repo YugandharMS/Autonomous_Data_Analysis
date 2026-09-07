@@ -1,0 +1,46 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+env/
+ENV/
+
+# Python cache and tooling
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+# Notebooks and local tooling
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# Local datasets and generated analytics output
+data/input/*
+data/output/*
+!data/input/.gitkeep
+!data/output/.gitkeep
+*.csv
+*.xlsx
+*.xls
+*.xlsm
+*.parquet
+*.jsonl
+
+# Build and packaging artifacts
+build/
+dist/
+*.egg-info/
+pip-wheel-metadata/
+
+# Operating-system files
+.DS_Store
+Thumbs.db
