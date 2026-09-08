@@ -17,7 +17,8 @@ def _looks_like_datetime(series: pd.Series) -> bool:
 	if non_null.empty or not pd.api.types.is_string_dtype(series):
 		return False
 	sample = non_null.astype(str).head(100)
-	if sample.str.contains(r"[-/:T]", regex=True).mean() < 0.6:
+	date_shape = r"^\s*(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}|\d{4}-\d{1,2}-\d{1,2}T)"
+	if sample.str.match(date_shape, case=False).mean() < 0.6:
 		return False
 	parsed = pd.to_datetime(sample, errors="coerce")
 	return bool(parsed.notna().mean() >= 0.75)

@@ -109,3 +109,84 @@ def test_agent1_foundation_on_olist() -> None:
     )
     print(f"Profiled columns: {sum(logical_types.values())}")
     print(f"Logical-type distribution: {dict(sorted(logical_types.items()))}")
+
+
+def test_agent1_foundation_on_imdb() -> None:
+    """Exercise the same ingestion and profiling pipeline on free-form text."""
+    input_directory = _project_root() / "data" / "input" / "imdb"
+    assert input_directory.is_dir(), f"Expected IMDb input directory: {input_directory}"
+
+    sources = discover_sources(input_directory)
+    csv_sources = [source for source in sources if source["format"] == "csv"]
+    assert csv_sources, "Expected at least one IMDb CSV source"
+    assert {source["filename"] for source in csv_sources} == {"IMDB Dataset.csv"}
+
+    loaded_sources = _load_discovered_sources(csv_sources)
+    assert len(loaded_sources) == len(csv_sources)
+
+    # Pass the loader's complete source record so source metadata and table
+    # identity are preserved by the existing profiler contract.
+    loaded_source = loaded_sources[0]
+    assert loaded_source["source"]["filename"] == "IMDB Dataset.csv"
+    loaded_tables = loaded_source["tables"]
+    assert isinstance(loaded_tables, dict)
+    assert len(loaded_tables) == 1
+
+    table_name, dataframe = next(iter(loaded_tables.items()))
+    assert isinstance(dataframe, pd.DataFrame)
+    assert not dataframe.empty
+    assert dataframe.shape[1] == 2
+    assert set(dataframe.columns) == {"review", "sentiment"}
+
+    profiles = profile_tables(loaded_source)
+    assert profiles["table_count"] == 1
+    assert len(profiles["tables"]) == 1
+
+    profile = profiles["tables"][0]
+    assert profile["table_name"] == table_name
+    assert profile["source"]["filename"] == "IMDB Dataset.csv"
+    assert profile["row_count"] > 0
+    assert profile["column_count"] == 2
+    assert len(profile["columns"]) == 2
+    assert "duplicate_row_count" in profile
+    assert "extra_duplicate_row_count" in profile
+    assert "duplicate_row_percentage" in profile
+
+    column_profiles = {column["name"]: column for column in profile["columns"]}
+    assert set(column_profiles) == {"review", "sentiment"}
+    logical_types: Counter[str] = Counter()
+    for column in column_profiles.values():
+        assert "logical_type" in column
+        assert "missing_count" in column
+        assert "missing_percentage" in column
+        assert "unique_count" in column
+        assert "uniqueness_ratio" in column
+        assert "identifier_evidence" in column
+        assert "statistics" in column
+        logical_types[column["logical_type"]] += 1
+
+    review_profile = column_profiles["review"]
+    assert review_profile["logical_type"] == "text"
+    assert "count" in review_profile["statistics"]
+    assert "missing_count" in review_profile["statistics"]
+    assert "top_values" in review_profile["statistics"]
+
+    sentiment_profile = column_profiles["sentiment"]
+    assert sentiment_profile["logical_type"] == "categorical"
+    assert "count" in sentiment_profile["statistics"]
+    assert "missing_count" in sentiment_profile["statistics"]
+    assert "unique_count" in sentiment_profile["statistics"]
+    assert "top_values" in sentiment_profile["statistics"]
+
+    print(f"Discovered IMDb sources: {', '.join(sorted(source['filename'] for source in csv_sources))}")
+    print(f"Loaded IMDb tables: {profiles['table_count']} ({table_name})")
+    print(f"Profiled IMDb table: {table_name}={profile['row_count']}x{profile['column_count']}")
+    print(f"Profiled IMDb columns: {len(profile['columns'])}")
+    print(f"IMDb logical-type distribution: {dict(sorted(logical_types.items()))}")
+    print(
+        "IMDb column types: "
+        + ", ".join(
+            f"{name}={column['logical_type']}"
+            for name, column in sorted(column_profiles.items())
+        )
+    )
