@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from pprint import pprint
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from tools.data_loader import discover_sources, load_source
 from tools.profiler import profile_tables
@@ -204,3 +206,186 @@ def test_inference_does_not_mutate_dataframes() -> None:
 
     for name, dataframe in tables.items():
         pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def test_forced_approximate_mode_is_bounded_and_json_serializable() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": range(2000)}),
+        "child": pd.DataFrame({"parent_id": range(2000)}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+
+    result = _infer(tables, config=config)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["sampled_parent_count"] <= config.target_sample_distinct_values
+    assert measurement["sampled_child_count"] <= config.target_sample_distinct_values
+    json.dumps(result)
+
+
+def test_large_one_to_many_relationship_is_discovered_approximately() -> None:
+    parent_ids = list(range(5000))
+    child_ids = [value for value in parent_ids for _ in range(2)]
+    tables = {
+        "parent": pd.DataFrame({"parent_id": parent_ids}),
+        "child": pd.DataFrame({"parent_id": child_ids}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=1000,
+    )
+
+    result = _infer(tables, config=config)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert ("parent", "parent_id", "child", "parent_id") in _relationship_keys(result)
+    assert relationship["relationship_type"] == "one_to_many"
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["child_coverage"] > 0.75
+
+
+def test_large_disjoint_columns_have_no_approximate_relationship() -> None:
+    tables = {
+        "first": pd.DataFrame({"first_id": range(5000)}),
+        "second": pd.DataFrame({"second_id": range(10000, 15000)}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=1000,
+    )
+
+    result = _infer(tables, config=config)
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_unrelated_approximate_columns_do_not_destroy_pair_overlap() -> None:
+    parent_ids = list(range(2000))
+    tables = {
+        "parent": pd.DataFrame({"parent_id": parent_ids}),
+        "child": pd.DataFrame({"parent_id": parent_ids}),
+        "unrelated": pd.DataFrame({"other_id": range(10000, 14000)}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+
+    result = _infer(tables, config=config)
+
+    assert ("parent", "parent_id", "child", "parent_id") in _relationship_keys(result)
+    relationship = next(
+        relationship
+        for relationship in result["relationships"]
+        if relationship["parent_table"] == "parent"
+        and relationship["child_table"] == "child"
+    )
+    assert relationship["measurement"]["measurement_mode"] == "approximate"
+    assert relationship["measurement"]["sampled_parent_count"] <= config.target_sample_distinct_values
+    assert relationship["measurement"]["sampled_child_count"] <= config.target_sample_distinct_values
+
+
+def test_large_partial_overlap_has_reasonable_approximate_coverage() -> None:
+    parent_ids = list(range(5000))
+    child_ids = list(range(3000)) + list(range(10000, 12000))
+    tables = {
+        "parent": pd.DataFrame({"parent_id": parent_ids}),
+        "child": pd.DataFrame({"parent_id": child_ids}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=1000,
+        minimum_score=0.5,
+        medium_confidence=0.5,
+    )
+
+    result = _infer(tables, config=config)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["child_coverage"] == pytest.approx(0.6, abs=0.15)
+    assert measurement["child_coverage_estimate"] == pytest.approx(0.6, abs=0.15)
+
+
+def test_approximate_measurement_is_deterministic() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": range(4000)}),
+        "child": pd.DataFrame({"parent_id": [value for value in range(4000) for _ in range(2)]}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=500,
+    )
+
+    assert _infer(tables, config=config) == _infer(tables, config=config)
+
+
+def test_approximate_mode_excludes_null_child_values() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": range(2000)}),
+        "child": pd.DataFrame({"parent_id": list(range(1000)) + [None] * 1000}),
+    }
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=300,
+    )
+
+    result = _infer(tables, config=config)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["child_non_null_count"] == 1000
+    assert measurement["child_coverage"] > 0.75
+
+
+def _load_olist_tables() -> dict[str, pd.DataFrame]:
+    input_directory = _project_root() / "data" / "input" / "olist"
+    tables: dict[str, pd.DataFrame] = {}
+    for source in discover_sources(input_directory):
+        tables.update(load_source(source)["tables"])
+    return tables
+
+
+def test_olist_relationships_remain_discoverable_in_approximate_mode() -> None:
+    tables = _load_olist_tables()
+    config = RelationshipConfig(
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=10_000,
+    )
+
+    result = _infer(tables, config=config)
+    relationship_keys = _relationship_keys(result)
+    expected = {
+        ("olist_customers_dataset", "customer_id", "olist_orders_dataset", "customer_id"),
+        ("olist_orders_dataset", "order_id", "olist_order_items_dataset", "order_id"),
+        ("olist_products_dataset", "product_id", "olist_order_items_dataset", "product_id"),
+        ("olist_sellers_dataset", "seller_id", "olist_order_items_dataset", "seller_id"),
+    }
+
+    assert expected <= relationship_keys
+    assert all(
+        relationship["measurement"]["measurement_mode"] == "approximate"
+        for relationship in result["relationships"]
+    )
+
+
+def test_imdb_remains_without_relationships_in_approximate_mode() -> None:
+    input_directory = _project_root() / "data" / "input" / "imdb"
+    loaded = load_source(discover_sources(input_directory)[0])
+    config = RelationshipConfig(
+        minimum_distinct_values=2,
+        maximum_exact_distinct_values=1,
+        target_sample_distinct_values=500,
+    )
+
+    result = _infer(loaded["tables"], config=config)
+
+    assert result == {"relationship_count": 0, "relationships": []}

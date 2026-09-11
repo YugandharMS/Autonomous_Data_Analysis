@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
+import hashlib
+import heapq
 import json
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -31,6 +33,7 @@ class RelationshipConfig:
     minimum_key_cardinality: int = 5
     minimum_overlap_count: int = 2
     maximum_exact_distinct_values: int = 1_000_000
+    target_sample_distinct_values: int = 20_000
     minimum_parent_uniqueness: float = 0.80
     minimum_name_similarity: float = 0.50
     weights: Mapping[str, float] = field(
@@ -51,8 +54,10 @@ class RelationshipConfig:
             raise ValueError("confidence bands must be ordered between 0 and 1")
         if self.minimum_distinct_values < 1 or self.minimum_key_cardinality < 1 or self.minimum_overlap_count < 1:
             raise ValueError("distinct and overlap thresholds must be positive")
-        if self.maximum_exact_distinct_values < self.minimum_distinct_values:
-            raise ValueError("maximum_exact_distinct_values is too small")
+        if self.maximum_exact_distinct_values < 1:
+            raise ValueError("maximum_exact_distinct_values must be positive")
+        if self.target_sample_distinct_values < 1:
+            raise ValueError("target_sample_distinct_values must be positive")
         if not 0 <= self.minimum_parent_uniqueness <= 1:
             raise ValueError("minimum_parent_uniqueness must be between 0 and 1")
         if not 0 <= self.minimum_name_similarity <= 1:
@@ -89,14 +94,50 @@ class _ColumnCandidate:
 
 
 @dataclass(frozen=True)
-class _DistinctValues:
-    values: frozenset[Any]
+class _ValueMeasurement:
+    """Bounded-memory value evidence collected for one column.
+
+    ``mode`` records how this particular column was measured:
+
+    - ``"exact"``: ``exact_values`` holds every distinct non-null comparison
+      key observed in the column (the profiled ``unique_count`` was at or
+      below ``maximum_exact_distinct_values``, so a full scan is safe).
+    - ``"approximate"``: the column exceeded ``maximum_exact_distinct_values``.
+      No full distinct-value set is ever built; only a bounded deterministic
+      hash sample (``hashed_values``) is kept.
+
+    ``hashed_values`` is populated for *both* modes whenever the current
+    inference run contains at least one approximate-mode column, because an
+    exact-mode column may still need to be compared against an
+    approximate-mode column. To keep that comparison consistent, the
+    exact-mode column's values are hashed and filtered with the exact same
+    common bounded top-N hash selection used for approximate comparisons.
+    When no approximate-mode column exists anywhere in the run,
+    ``hashed_values`` is left empty and simply unused, avoiding wasted
+    hashing work for the common case.
+
+    ``sample_size`` and ``sampling_fraction`` describe the evidence actually
+    available for approximate-mode columns; for exact-mode columns they are
+    trivially the full distinct count and ``1.0``.
+    """
+
+    mode: str  # "exact" or "approximate"
+    distinct_count: int
     non_null_count: int
-    sampled: bool
+    exact_values: frozenset[Any] | None
+    hashed_values: frozenset[int]
+    sample_size: int
+    sampling_fraction: float
 
 
 _IDENTIFIER_WORDS = {"id", "identifier", "key", "code"}
 _TEXT_TYPES = {"text"}
+
+# 128-bit BLAKE2b digest. Large enough that accidental collisions are
+# negligible for any realistic dataset cardinality, while remaining a fixed,
+# bounded amount of memory per sampled value.
+_HASH_DIGEST_BYTES = 16
+_WILSON_Z_95 = 1.959963985  # two-sided 95% Wilson score interval
 
 
 def normalize_column_name(name: Any) -> str:
@@ -206,25 +247,226 @@ def _comparison_key(value: Any) -> Any | None:
         return (type(value).__name__, repr(value))
 
 
-def _distinct_values(series: pd.Series, limit: int) -> _DistinctValues:
-    """Collect a bounded deterministic prefix of comparison values.
+def _stable_hash(key: Any) -> int:
+    """Return a deterministic, process-stable 128-bit hash of a comparison key.
 
-    The returned ``sampled`` flag means the distinct set was truncated at the
-    configured limit; it is not a statistically representative sample.
+    Python's built-in ``hash()`` is deliberately randomized per-process for
+    strings (hash randomization), so it cannot be used for sampling that must
+    be reproducible across runs and processes. BLAKE2b is a standard
+    deterministic digest: the same ``key`` (already normalized by
+    ``_comparison_key``) always produces the same integer here, everywhere.
+    """
+    hash_key = key
+    # Pandas promotes nullable integer columns to floats, so values such as
+    # 7 and 7.0 must share a hash because their comparison keys are equal.
+    if isinstance(key, tuple) and len(key) == 2 and key[0] == "number":
+        numeric_value = key[1]
+        if isinstance(numeric_value, bool):
+            hash_key = ("number", int(numeric_value))
+        elif isinstance(numeric_value, (int, float, np.integer, np.floating)):
+            numeric_float = float(numeric_value)
+            if numeric_float == 0 or numeric_float.is_integer():
+                hash_key = ("number", str(int(numeric_float)))
+            else:
+                hash_key = ("number", repr(numeric_float))
+    blob = repr(hash_key).encode("utf-8", "surrogatepass")
+    digest = hashlib.blake2b(blob, digest_size=_HASH_DIGEST_BYTES).digest()
+    return int.from_bytes(digest, "big")
+
+
+def _wilson_lower_bound(successes: int, trials: int, z: float = _WILSON_Z_95) -> float:
+    """Conservative lower bound of a binomial proportion (Wilson score interval).
+
+    Used to turn a sampled overlap proportion into a defensible *lower*
+    bound on coverage, so approximate evidence never scores as more certain
+    than an equivalent exact measurement. Returns ``0.0`` for zero trials
+    rather than dividing by zero.
+    """
+    if trials <= 0:
+        return 0.0
+    successes = min(max(successes, 0), trials)
+    p_hat = successes / trials
+    z2 = z * z
+    denominator = 1.0 + z2 / trials
+    center = p_hat + z2 / (2 * trials)
+    margin = z * math.sqrt((p_hat * (1 - p_hat) / trials) + (z2 / (4 * trials * trials)))
+    lower = (center - margin) / denominator
+    return max(0.0, min(1.0, lower))
+
+
+def _build_exact_measurement(
+    series: pd.Series,
+    target_sample_distinct_values: int,
+    needs_hashed_values: bool,
+) -> _ValueMeasurement:
+    """Fully scan a column and collect its exact distinct comparison keys.
+
+    Used when the profiled ``unique_count`` is at or below
+    ``maximum_exact_distinct_values`` — this is the original exact-mode
+    behavior, unchanged. ``hashed_values`` is only computed when some other
+    column in the run is approximate-mode (``needs_hashed_values``), since it
+    is otherwise never consulted.
     """
     values: set[Any] = set()
     non_null_count = 0
-    sampled = False
     for value in series:
         key = _comparison_key(value)
         if key is None:
             continue
         non_null_count += 1
-        if len(values) < limit:
-            values.add(key)
+        values.add(key)
+    exact_values = frozenset(values)
+    if needs_hashed_values:
+        hashed_values = _bounded_hash_selection(exact_values, target_sample_distinct_values)
+    else:
+        hashed_values = frozenset()
+    return _ValueMeasurement(
+        mode="exact",
+        distinct_count=len(exact_values),
+        non_null_count=non_null_count,
+        exact_values=exact_values,
+        hashed_values=hashed_values,
+        sample_size=len(exact_values),
+        sampling_fraction=1.0,
+    )
+
+
+def _build_approximate_measurement(
+    series: pd.Series,
+    profiled_distinct_count: int,
+    target_sample_distinct_values: int,
+) -> _ValueMeasurement:
+    """Scan a very large column once and keep only a bounded hash sample.
+
+    No unbounded Python set of raw values is ever built: a value's
+    comparison key is hashed with a stable 128-bit digest and only the
+    target number of smallest hashes is retained. This is deterministic
+    hash-ranked evidence, not a prefix and not a row-level random sample.
+    """
+    hashed: list[tuple[int, int]] = []
+    non_null_count = 0
+    for value in series:
+        key = _comparison_key(value)
+        if key is None:
+            continue
+        non_null_count += 1
+        hashed_key = _stable_hash(key)
+        _push_bounded_hash(hashed, hashed_key, target_sample_distinct_values)
+    hashed_values = frozenset(value for _, value in hashed)
+    sampling_fraction = min(1.0, target_sample_distinct_values / max(profiled_distinct_count, 1))
+    return _ValueMeasurement(
+        mode="approximate",
+        distinct_count=profiled_distinct_count,
+        non_null_count=non_null_count,
+        exact_values=None,
+        hashed_values=hashed_values,
+        sample_size=len(hashed_values),
+        sampling_fraction=sampling_fraction,
+    )
+
+
+def _push_bounded_hash(heap: list[tuple[int, int]], hashed_key: int, limit: int) -> None:
+    """Keep only the ``limit`` smallest hashes using O(limit) storage."""
+    entry = (-hashed_key, hashed_key)
+    if len(heap) < limit:
+        heapq.heappush(heap, entry)
+    elif hashed_key < -heap[0][0]:
+        heapq.heapreplace(heap, entry)
+
+
+def _bounded_hash_selection(keys: Iterable[Any], limit: int) -> frozenset[int]:
+    """Select the N smallest stable hashes without retaining all candidates."""
+    heap: list[tuple[int, int]] = []
+    for key in keys:
+        _push_bounded_hash(heap, _stable_hash(key), limit)
+    return frozenset(value for _, value in heap)
+
+
+def _bounded_hash_value_selection(hashes: Iterable[int], limit: int) -> frozenset[int]:
+    """Select the N smallest already-computed hash values without rehashing."""
+    heap: list[tuple[int, int]] = []
+    for hashed_key in hashes:
+        _push_bounded_hash(heap, hashed_key, limit)
+    return frozenset(value for _, value in heap)
+
+
+def _prebuild_approximate_cache(
+    columns: Sequence[_ColumnCandidate],
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+) -> dict[tuple[str, int], _ValueMeasurement]:
+    """Build one shared bounded hash representation for an inference run.
+
+    Each column is scanned once into its own bounded local top-N heap. Pair
+    measurement derives the shared top-N universe from the two cached local
+    heaps, so unrelated columns cannot affect overlap evidence.
+    """
+    cache: dict[tuple[str, int], _ValueMeasurement] = {}
+    for column in columns:
+        series = tables[column.table_name].iloc[:, column.position]
+        if column.unique_count > config.maximum_exact_distinct_values:
+            measurement = _build_approximate_measurement(
+                series,
+                column.unique_count,
+                config.target_sample_distinct_values,
+            )
         else:
-            sampled = True
-    return _DistinctValues(frozenset(values), non_null_count, sampled)
+            measurement = _build_exact_measurement(
+                series,
+                config.target_sample_distinct_values,
+                True,
+            )
+        cache[(column.table_name, column.position)] = measurement
+
+    return cache
+
+
+def _pair_shared_hashes(
+    parent_values: _ValueMeasurement,
+    child_values: _ValueMeasurement,
+    limit: int,
+) -> frozenset[int]:
+    """Select the pair-specific top-N hash universe from bounded local sets."""
+    return _bounded_hash_value_selection(
+        (*parent_values.hashed_values, *child_values.hashed_values),
+        limit,
+    )
+
+
+def _get_or_build_measurement(
+    column: _ColumnCandidate,
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+    target_sample_distinct_values: int,
+    needs_hashed_values: bool,
+    cache: dict[tuple[str, int], _ValueMeasurement],
+) -> _ValueMeasurement:
+    """Build (or reuse) the bounded value measurement for one column.
+
+    The cache is keyed by ``(table_name, position)`` and lives only for the
+    duration of a single ``infer_relationships`` call (the caller creates a
+    fresh dict per call and discards it afterward), so a column visited by
+    several candidate pairs is scanned only once.
+    """
+    cache_key = (column.table_name, column.position)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    series = tables[column.table_name].iloc[:, column.position]
+    if column.unique_count > config.maximum_exact_distinct_values:
+        measurement = _build_approximate_measurement(
+            series,
+            column.unique_count,
+            target_sample_distinct_values,
+        )
+    else:
+        measurement = _build_exact_measurement(
+            series,
+            target_sample_distinct_values,
+            needs_hashed_values,
+        )
+    cache[cache_key] = measurement
+    return measurement
 
 
 def _candidate_pairs(inventory: list[_ColumnCandidate], config: RelationshipConfig) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
@@ -336,25 +578,78 @@ def _output_value(value: Any) -> str:
     return str(value)
 
 
-def _measurement(parent_values: _DistinctValues, child_values: _DistinctValues, config: RelationshipConfig) -> dict[str, Any]:
-    overlap_count = len(parent_values.values & child_values.values)
-    child_distinct_count = len(child_values.values)
-    parent_distinct_count = len(parent_values.values)
+def _measurement(
+    parent_values: _ValueMeasurement,
+    child_values: _ValueMeasurement,
+    config: RelationshipConfig,
+) -> dict[str, Any]:
+    if parent_values.mode == "exact" and child_values.mode == "exact":
+        # Original exact-mode behavior, unchanged: both sides were fully
+        # scanned, so overlap and coverage are exact, not estimates.
+        parent_exact_values = parent_values.exact_values
+        child_exact_values = child_values.exact_values
+        if parent_exact_values is None or child_exact_values is None:
+            raise RuntimeError("Exact measurements must contain exact distinct values")
+        overlap_count = len(parent_exact_values & child_exact_values)
+        parent_distinct_count = parent_values.distinct_count
+        child_distinct_count = child_values.distinct_count
+        return {
+            "overlap_count": overlap_count,
+            "parent_distinct_count": parent_distinct_count,
+            "child_distinct_count": child_distinct_count,
+            "child_coverage": _coverage(overlap_count, child_distinct_count),
+            "parent_coverage": _coverage(overlap_count, parent_distinct_count),
+            "measurement_mode": "exact",
+            "measurement_note": "exact distinct-value comparison",
+            "child_non_null_count": child_values.non_null_count,
+            "parent_non_null_count": parent_values.non_null_count,
+            "minimum_overlap_count": config.minimum_overlap_count,
+        }
+
+    # Approximate path: at least one side exceeded maximum_exact_distinct_values.
+    # Both sides are compared using the common deterministic hash sample so
+    # that a value present on both sides is selected or rejected consistently,
+    # even when only one side actually required sampling.
+    pair_shared_hashes = _pair_shared_hashes(
+        parent_values,
+        child_values,
+        config.target_sample_distinct_values,
+    )
+    parent_hashes = parent_values.hashed_values & pair_shared_hashes
+    child_hashes = child_values.hashed_values & pair_shared_hashes
+    sampling_fraction = min(parent_values.sampling_fraction, child_values.sampling_fraction)
+    sampled_overlap = len(parent_hashes & child_hashes)
+    sampled_parent_count = len(parent_hashes)
+    sampled_child_count = len(child_hashes)
+
+    child_coverage_estimate = _coverage(sampled_overlap, sampled_child_count)
+    parent_coverage_estimate = _coverage(sampled_overlap, sampled_parent_count)
+    # Conservative lower bounds (Wilson score interval) feed relationship
+    # scoring; the point estimates above are reported separately for
+    # auditability but are never used to decide or score a relationship.
+    child_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_child_count)
+    parent_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_parent_count)
+
     return {
-        "overlap_count": overlap_count,
-        "parent_distinct_count": parent_distinct_count,
-        "child_distinct_count": child_distinct_count,
-        "child_coverage": _coverage(overlap_count, child_distinct_count),
-        "parent_coverage": _coverage(overlap_count, parent_distinct_count),
-        "measurement_mode": "sampled" if parent_values.sampled or child_values.sampled else "exact",
+        "overlap_count": sampled_overlap,
+        "parent_distinct_count": parent_values.distinct_count,
+        "child_distinct_count": child_values.distinct_count,
+        "child_coverage": child_coverage_lower,
+        "parent_coverage": parent_coverage_lower,
+        "measurement_mode": "approximate",
         "measurement_note": (
-            "bounded deterministic truncation; not representative sampling"
-            if parent_values.sampled or child_values.sampled
-            else "exact distinct-value comparison"
+            "bounded deterministic hash sample; coverage is a conservative "
+            "lower-bound estimate, not an exact measurement"
         ),
         "child_non_null_count": child_values.non_null_count,
         "parent_non_null_count": parent_values.non_null_count,
         "minimum_overlap_count": config.minimum_overlap_count,
+        "sampled_parent_count": sampled_parent_count,
+        "sampled_child_count": sampled_child_count,
+        "overlap_estimate_count": sampled_overlap,
+        "sampling_fraction": sampling_fraction,
+        "child_coverage_estimate": child_coverage_estimate,
+        "parent_coverage_estimate": parent_coverage_estimate,
     }
 
 
@@ -455,14 +750,27 @@ def _evaluate_pair(
     type_score: float,
     tables: Mapping[str, pd.DataFrame],
     config: RelationshipConfig,
+    target_sample_distinct_values: int,
+    needs_hashed_values: bool,
+    measurement_cache: dict[tuple[str, int], _ValueMeasurement],
 ) -> dict[str, Any] | None:
     parent, child = _choose_direction(left, right)
-    parent_frame = tables[parent.table_name]
-    child_frame = tables[child.table_name]
-    parent_series = parent_frame.iloc[:, parent.position]
-    child_series = child_frame.iloc[:, child.position]
-    parent_values = _distinct_values(parent_series, config.maximum_exact_distinct_values)
-    child_values = _distinct_values(child_series, config.maximum_exact_distinct_values)
+    parent_values = _get_or_build_measurement(
+        parent,
+        tables,
+        config,
+        target_sample_distinct_values,
+        needs_hashed_values,
+        measurement_cache,
+    )
+    child_values = _get_or_build_measurement(
+        child,
+        tables,
+        config,
+        target_sample_distinct_values,
+        needs_hashed_values,
+        measurement_cache,
+    )
     measurement = _measurement(parent_values, child_values, config)
     if measurement["overlap_count"] < config.minimum_overlap_count:
         return None
@@ -548,9 +856,39 @@ def infer_relationships(
     if any(column.table_name not in known_tables for column in inventory):
         raise ValueError("Profiles contain a table not present in tables")
     candidates = _candidate_pairs(inventory, relationship_config)
+
+    # Decide once per run whether any eligible column needs the common bounded
+    # hash-ranked representation. The same target-N rule is then used for
+    # every approximate column and for exact columns in mixed comparisons.
+    eligible_columns = [column for column in inventory if _is_eligible(column, relationship_config)]
+    needs_hashed_values = any(
+        column.unique_count > relationship_config.maximum_exact_distinct_values
+        for column in eligible_columns
+    )
+
+    # Value measurements are cached only for the lifetime of this call so a
+    # column visited by multiple candidate pairs is scanned once. When any
+    # approximate column exists, prebuild a common bounded hash selection so
+    # subset relationships remain comparable across both sides.
+    measurement_cache: dict[tuple[str, int], _ValueMeasurement]
+    if needs_hashed_values:
+        measurement_cache = _prebuild_approximate_cache(eligible_columns, tables, relationship_config)
+    else:
+        measurement_cache = {}
+
     relationships: list[dict[str, Any]] = []
     for left, right, name_score, type_score in candidates:
-        relationship = _evaluate_pair(left, right, name_score, type_score, tables, relationship_config)
+        relationship = _evaluate_pair(
+            left,
+            right,
+            name_score,
+            type_score,
+            tables,
+            relationship_config,
+            relationship_config.target_sample_distinct_values,
+            needs_hashed_values,
+            measurement_cache,
+        )
         if relationship is not None:
             # Only include relationships that meet the reportable threshold.
             # Candidates between minimum_score and minimum_reportable_score
