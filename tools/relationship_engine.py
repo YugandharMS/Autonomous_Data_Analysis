@@ -46,8 +46,17 @@ class RelationshipConfig:
             "parent_coverage": 0.10,
         }
     )
+    enable_composite_relationships: bool = False
+    max_composite_key_columns: int = 2
+    minimum_composite_column_similarity: float = 0.50
+    minimum_composite_group_similarity: float = 0.50
+    enable_self_referential_relationships: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.enable_composite_relationships, bool):
+            raise ValueError("enable_composite_relationships must be a boolean")
+        if not isinstance(self.enable_self_referential_relationships, bool):
+            raise ValueError("enable_self_referential_relationships must be a boolean")
         if not 0 <= self.minimum_score <= 1:
             raise ValueError("minimum_score must be between 0 and 1")
         if not 0 <= self.medium_confidence <= self.high_confidence <= 1:
@@ -76,6 +85,12 @@ class RelationshipConfig:
             raise ValueError("weights must contain exactly the configured evidence dimensions")
         if sum(self.weights.values()) <= 0:
             raise ValueError("at least one relationship weight is required")
+        if self.max_composite_key_columns != 2:
+            raise ValueError("max_composite_key_columns currently supports only 2")
+        if not 0 <= self.minimum_composite_column_similarity <= 1:
+            raise ValueError("minimum_composite_column_similarity must be between 0 and 1")
+        if not 0 <= self.minimum_composite_group_similarity <= 1:
+            raise ValueError("minimum_composite_group_similarity must be between 0 and 1")
 
 
 @dataclass(frozen=True)
@@ -91,6 +106,20 @@ class _ColumnCandidate:
     uniqueness_ratio: float | None
     identifier_evidence: Mapping[str, Any]
     statistics: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _CompositeCandidate:
+    parent_columns: tuple[_ColumnCandidate, _ColumnCandidate]
+    child_columns: tuple[_ColumnCandidate, _ColumnCandidate]
+    name_similarity: float
+    type_compatibility: float
+
+
+@dataclass(frozen=True)
+class _CompositeGroup:
+    table_name: str
+    columns: tuple[_ColumnCandidate, _ColumnCandidate]
 
 
 @dataclass(frozen=True)
@@ -128,15 +157,25 @@ class _ValueMeasurement:
     hashed_values: frozenset[int]
     sample_size: int
     sampling_fraction: float
+    distinct_count_estimate: bool = False
 
 
 _IDENTIFIER_WORDS = {"id", "identifier", "key", "code"}
+_HIERARCHICAL_REFERENCE_WORDS = {
+    "ancestor",
+    "manager",
+    "parent",
+    "predecessor",
+    "successor",
+    "supervisor",
+}
 _TEXT_TYPES = {"text"}
 
 # 128-bit BLAKE2b digest. Large enough that accidental collisions are
 # negligible for any realistic dataset cardinality, while remaining a fixed,
 # bounded amount of memory per sampled value.
 _HASH_DIGEST_BYTES = 16
+_HASH_SPACE = 1 << (_HASH_DIGEST_BYTES * 8)
 _WILSON_Z_95 = 1.959963985  # two-sided 95% Wilson score interval
 
 
@@ -178,6 +217,12 @@ def _has_identifier_name(column: _ColumnCandidate) -> bool:
     normalized = normalize_column_name(column.column_name)
     tokens = set(normalized.split("_"))
     return bool(tokens & _IDENTIFIER_WORDS)
+
+
+def _has_hierarchical_reference_name(column: _ColumnCandidate) -> bool:
+    """Return whether a column has a conservative generic hierarchy signal."""
+    tokens = set(normalize_column_name(column.column_name).split("_"))
+    return bool(tokens & _HIERARCHICAL_REFERENCE_WORDS)
 
 
 def _is_eligible(column: _ColumnCandidate, config: RelationshipConfig) -> bool:
@@ -390,6 +435,80 @@ def _bounded_hash_value_selection(hashes: Iterable[int], limit: int) -> frozense
     return frozenset(value for _, value in heap)
 
 
+def _composite_key(values: Sequence[Any]) -> tuple[Any, ...] | None:
+    """Build a tuple comparison key, rejecting rows with any invalid part."""
+    keys = tuple(_comparison_key(value) for value in values)
+    if any(key is None for key in keys):
+        return None
+    return keys
+
+
+def _kmv_distinct_estimate(hashes: frozenset[int], minimum: int) -> int:
+    """Estimate cardinality from the largest retained KMV hash."""
+    if not hashes:
+        return 0
+    if len(hashes) == 1:
+        return max(minimum, 1)
+    rank = max(hashes) / _HASH_SPACE
+    if rank <= 0:
+        return max(minimum, len(hashes))
+    estimate = round((len(hashes) - 1) / rank)
+    return max(minimum, len(hashes), estimate)
+
+
+def _build_composite_measurement(
+    dataframe: pd.DataFrame,
+    positions: tuple[int, int],
+    config: RelationshipConfig,
+    needs_hashed_values: bool,
+) -> _ValueMeasurement:
+    """Measure a two-column tuple key with exact or bounded evidence."""
+    exact_values: set[Any] = set()
+    hashed_heap: list[tuple[int, int]] = []
+    non_null_count = 0
+    approximate = False
+    for row in dataframe.iloc[:, list(positions)].itertuples(index=False, name=None):
+        key = _composite_key(row)
+        if key is None:
+            continue
+        non_null_count += 1
+        if not approximate:
+            exact_values.add(key)
+            if len(exact_values) > config.maximum_exact_distinct_values:
+                approximate = True
+                exact_values.clear()
+        hashed_key = _stable_hash(key)
+        _push_bounded_hash(hashed_heap, hashed_key, config.target_sample_distinct_values)
+
+    hashed_values = frozenset(value for _, value in hashed_heap)
+    if approximate:
+        distinct_count = _kmv_distinct_estimate(hashed_values, len(hashed_values))
+        sampling_fraction = min(1.0, config.target_sample_distinct_values / max(distinct_count, 1))
+        return _ValueMeasurement(
+            mode="approximate",
+            distinct_count=distinct_count,
+            non_null_count=non_null_count,
+            exact_values=None,
+            hashed_values=hashed_values,
+            sample_size=len(hashed_values),
+            sampling_fraction=sampling_fraction,
+            distinct_count_estimate=True,
+        )
+
+    exact = frozenset(exact_values)
+    return _ValueMeasurement(
+        mode="exact",
+        distinct_count=len(exact),
+        non_null_count=non_null_count,
+        exact_values=exact,
+        hashed_values=_bounded_hash_selection(exact, config.target_sample_distinct_values)
+        if needs_hashed_values
+        else frozenset(),
+        sample_size=len(exact),
+        sampling_fraction=1.0,
+    )
+
+
 def _prebuild_approximate_cache(
     columns: Sequence[_ColumnCandidate],
     tables: Mapping[str, pd.DataFrame],
@@ -419,6 +538,251 @@ def _prebuild_approximate_cache(
         cache[(column.table_name, column.position)] = measurement
 
     return cache
+
+
+def _composite_candidates(
+    inventory: Sequence[_ColumnCandidate],
+    config: RelationshipConfig,
+) -> list[_CompositeCandidate]:
+    """Build blocked, two-edge mappings between distinct tables."""
+    eligible = [column for column in inventory if _is_eligible(column, config)]
+    by_table: dict[str, list[_ColumnCandidate]] = {}
+    for column in eligible:
+        by_table.setdefault(column.table_name, []).append(column)
+    candidates: dict[tuple[str, tuple[int, int], str, tuple[int, int]], _CompositeCandidate] = {}
+    table_names = sorted(by_table)
+    for table_index, left_table in enumerate(table_names):
+        for right_table in table_names[table_index + 1 :]:
+            edges: list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]] = []
+            for left in by_table[left_table]:
+                for right in by_table[right_table]:
+                    type_score = _type_compatibility(left, right)
+                    name_score = _name_similarity(left.column_name, right.column_name)
+                    if type_score == 0:
+                        continue
+                    if name_score < config.minimum_composite_column_similarity and not (
+                        _has_identifier_name(left) or _has_identifier_name(right)
+                    ):
+                        continue
+                    edges.append((left, right, name_score, type_score))
+            for first_index, first in enumerate(edges):
+                for second in edges[first_index + 1 :]:
+                    left_columns = (first[0], second[0])
+                    right_columns = (first[1], second[1])
+                    if len({column.position for column in left_columns}) != 2:
+                        continue
+                    if len({column.position for column in right_columns}) != 2:
+                        continue
+                    name_similarity = (first[2] + second[2]) / 2
+                    if name_similarity < config.minimum_composite_group_similarity:
+                        continue
+                    ordered = sorted(
+                        zip(left_columns, right_columns),
+                        key=lambda pair: (pair[0].position, pair[1].position),
+                    )
+                    ordered_left = tuple(pair[0] for pair in ordered)
+                    ordered_right = tuple(pair[1] for pair in ordered)
+                    signature = (
+                        left_table,
+                        tuple(column.position for column in ordered_left),
+                        right_table,
+                        tuple(column.position for column in ordered_right),
+                    )
+                    candidates[signature] = _CompositeCandidate(
+                        parent_columns=(ordered_left[0], ordered_left[1]),
+                        child_columns=(ordered_right[0], ordered_right[1]),
+                        name_similarity=name_similarity,
+                        type_compatibility=(first[3] + second[3]) / 2,
+                    )
+    return sorted(
+        candidates.values(),
+        key=lambda candidate: (
+            candidate.parent_columns[0].table_name,
+            tuple(column.position for column in candidate.parent_columns),
+            candidate.child_columns[0].table_name,
+            tuple(column.position for column in candidate.child_columns),
+        ),
+    )
+
+
+def _composite_group_score(
+    group: _CompositeGroup,
+    measurement: _ValueMeasurement,
+) -> tuple[Any, ...]:
+    identifier_count = sum(_has_identifier_name(column) for column in group.columns)
+    affinity_count = sum(_table_column_affinity(column) for column in group.columns)
+    uniqueness = measurement.distinct_count / measurement.non_null_count if measurement.non_null_count else 0.0
+    return (
+        identifier_count,
+        affinity_count,
+        uniqueness,
+        measurement.distinct_count,
+        -measurement.non_null_count + measurement.distinct_count,
+        group.table_name,
+    )
+
+
+def _choose_composite_direction(
+    left: _CompositeGroup,
+    right: _CompositeGroup,
+    left_measurement: _ValueMeasurement,
+    right_measurement: _ValueMeasurement,
+) -> tuple[_CompositeGroup, _CompositeGroup, _ValueMeasurement, _ValueMeasurement]:
+    if _composite_group_score(left, left_measurement) >= _composite_group_score(right, right_measurement):
+        return left, right, left_measurement, right_measurement
+    return right, left, right_measurement, left_measurement
+
+
+def _is_shared_composite_domain(
+    parent: _CompositeGroup,
+    child: _CompositeGroup,
+    measurement: Mapping[str, Any],
+    name_similarity: float,
+) -> bool:
+    parent_uniqueness = measurement.get("parent_uniqueness", 0.0)
+    child_uniqueness = measurement.get("child_uniqueness", 0.0)
+    if max(parent_uniqueness, child_uniqueness) >= 0.5:
+        return False
+    if any(_has_identifier_name(column) for column in (*parent.columns, *child.columns)):
+        return False
+    max_distinct = max(measurement["parent_distinct_count"], measurement["child_distinct_count"])
+    minimum_distinct = min(measurement["parent_distinct_count"], measurement["child_distinct_count"])
+    overlap_ratio = measurement["overlap_count"] / minimum_distinct if minimum_distinct else 0.0
+    return max_distinct <= 50 and overlap_ratio >= 0.5 and name_similarity < 0.95
+
+
+def _composite_relationship_type(
+    parent_measurement: _ValueMeasurement,
+    child_measurement: _ValueMeasurement,
+) -> str:
+    parent_uniqueness = (
+        parent_measurement.distinct_count / parent_measurement.non_null_count
+        if parent_measurement.non_null_count
+        else 0.0
+    )
+    child_uniqueness = (
+        child_measurement.distinct_count / child_measurement.non_null_count
+        if child_measurement.non_null_count
+        else 0.0
+    )
+    if parent_uniqueness >= 0.98 and child_uniqueness >= 0.98:
+        return "one_to_one"
+    return "one_to_many"
+
+
+def _evaluate_composite_candidate(
+    candidate: _CompositeCandidate,
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+    measurement_cache: dict[tuple[str, tuple[int, int]], _ValueMeasurement],
+) -> dict[str, Any] | None:
+    groups = (
+        _CompositeGroup(candidate.parent_columns[0].table_name, candidate.parent_columns),
+        _CompositeGroup(candidate.child_columns[0].table_name, candidate.child_columns),
+    )
+    measurements: list[_ValueMeasurement] = []
+    for group in groups:
+        key = (group.table_name, tuple(column.position for column in group.columns))
+        if key not in measurement_cache:
+            measurement_cache[key] = _build_composite_measurement(
+                tables[group.table_name],
+                key[1],
+                config,
+                needs_hashed_values=True,
+            )
+        measurements.append(measurement_cache[key])
+    parent, child, parent_values, child_values = _choose_composite_direction(
+        groups[0], groups[1], measurements[0], measurements[1]
+    )
+    measurement = _measurement(parent_values, child_values, config)
+    measurement["distinct_count_estimate"] = (
+        parent_values.distinct_count_estimate or child_values.distinct_count_estimate
+    )
+    measurement["parent_distinct_count_estimate"] = parent_values.distinct_count_estimate
+    measurement["child_distinct_count_estimate"] = child_values.distinct_count_estimate
+    if measurement["overlap_count"] < config.minimum_overlap_count:
+        return None
+    parent_uniqueness = (
+        parent_values.distinct_count / parent_values.non_null_count if parent_values.non_null_count else 0.0
+    )
+    child_uniqueness = (
+        child_values.distinct_count / child_values.non_null_count if child_values.non_null_count else 0.0
+    )
+    measurement["parent_uniqueness"] = max(0.0, min(1.0, parent_uniqueness))
+    measurement["child_uniqueness"] = max(0.0, min(1.0, child_uniqueness))
+    if _is_shared_composite_domain(parent, child, measurement, candidate.name_similarity):
+        return None
+    child_cardinality = min(
+        1.0,
+        child_values.distinct_count / parent_values.distinct_count if parent_values.distinct_count else 0.0,
+    )
+    score_parts = {
+        "name_similarity": candidate.name_similarity,
+        "type_compatibility": candidate.type_compatibility,
+        "parent_uniqueness": measurement["parent_uniqueness"],
+        "child_cardinality": child_cardinality,
+        "child_coverage": measurement["child_coverage"],
+        "parent_coverage": measurement["parent_coverage"],
+    }
+    confidence = sum(config.weights[name] * value for name, value in score_parts.items()) / sum(config.weights.values())
+    if confidence < config.minimum_score:
+        return None
+    original_pairs = list(zip(candidate.parent_columns, candidate.child_columns))
+    if parent.table_name == candidate.parent_columns[0].table_name:
+        ordered_pairs = original_pairs
+    else:
+        ordered_pairs = [(child_column, parent_column) for parent_column, child_column in original_pairs]
+    ordered_pairs.sort(key=lambda pair: pair[0].position)
+    return {
+        "parent_table": parent.table_name,
+        "parent_columns": [_output_value(parent_column.column_name) for parent_column, _ in ordered_pairs],
+        "child_table": child.table_name,
+        "child_columns": [_output_value(child_column.column_name) for _, child_column in ordered_pairs],
+        "relationship_type": _composite_relationship_type(parent_values, child_values),
+        "relationship_kind": "composite",
+        "confidence": round(float(confidence), 6),
+        "confidence_level": _confidence_level(confidence, config),
+        "evidence": {
+            "composite_name_similarity": round(candidate.name_similarity, 6),
+            "composite_type_compatibility": round(candidate.type_compatibility, 6),
+            "parent_uniqueness": measurement["parent_uniqueness"],
+            "child_uniqueness": measurement["child_uniqueness"],
+            "column_mapping": [
+                {
+                    "parent_column": _output_value(parent_column.column_name),
+                    "child_column": _output_value(child_column.column_name),
+                    "name_similarity": round(_name_similarity(parent_column.column_name, child_column.column_name), 6),
+                    "type_compatibility": _type_compatibility(parent_column, child_column),
+                }
+                for parent_column, child_column in ordered_pairs
+            ],
+            "score_components": {name: round(value, 6) for name, value in score_parts.items()},
+        },
+        "measurement": measurement,
+    }
+
+
+def _infer_composite_relationships(
+    inventory: Sequence[_ColumnCandidate],
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+) -> list[dict[str, Any]]:
+    candidates = _composite_candidates(inventory, config)
+    cache: dict[tuple[str, tuple[int, int]], _ValueMeasurement] = {}
+    relationships = [
+        relationship
+        for candidate in candidates
+        if (relationship := _evaluate_composite_candidate(candidate, tables, config, cache)) is not None
+    ]
+    relationships.sort(
+        key=lambda relationship: (
+            relationship["parent_table"],
+            tuple(relationship["parent_columns"]),
+            relationship["child_table"],
+            tuple(relationship["child_columns"]),
+        )
+    )
+    return relationships
 
 
 def _pair_shared_hashes(
@@ -496,6 +860,100 @@ def _candidate_pairs(inventory: list[_ColumnCandidate], config: RelationshipConf
                 continue
             pairs.append((left, right, name_score, type_score))
     return pairs
+
+
+def _self_referential_candidates(
+    inventory: Sequence[_ColumnCandidate],
+    config: RelationshipConfig,
+) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
+    """Generate one conservative unordered candidate per same-table pair."""
+    by_table: dict[str, list[_ColumnCandidate]] = {}
+    for column in inventory:
+        if _is_eligible(column, config):
+            by_table.setdefault(column.table_name, []).append(column)
+
+    candidates: list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]] = []
+    for table_name in sorted(by_table):
+        columns = sorted(by_table[table_name], key=lambda column: (column.position, str(column.column_name)))
+        for index, left in enumerate(columns):
+            for right in columns[index + 1 :]:
+                type_score = _type_compatibility(left, right)
+                if type_score == 0:
+                    continue
+                name_score = _name_similarity(left.column_name, right.column_name)
+                key_like = _has_identifier_name(left) or _has_identifier_name(right)
+                strong_parent_evidence = max(left.uniqueness_ratio or 0.0, right.uniqueness_ratio or 0.0) >= config.minimum_parent_uniqueness
+                useful_name_evidence = name_score >= config.minimum_name_similarity
+                if not key_like and not (strong_parent_evidence and useful_name_evidence):
+                    continue
+                if not _passes_self_reference_semantic_gate(left, right, name_score, config):
+                    continue
+                candidates.append((left, right, name_score, type_score))
+    return candidates
+
+
+def _passes_self_reference_semantic_gate(
+    left: _ColumnCandidate,
+    right: _ColumnCandidate,
+    name_score: float,
+    config: RelationshipConfig,
+) -> bool:
+    """Reject same-table overlap that lacks a plausible reference role."""
+    likely_parent, likely_child = (
+        (left, right)
+        if _direction_score(left) >= _direction_score(right)
+        else (right, left)
+    )
+    parent_uniqueness = likely_parent.uniqueness_ratio or 0.0
+    child_uniqueness = likely_child.uniqueness_ratio or 0.0
+    child_is_low_cardinality = child_uniqueness < 0.5
+    both_are_low_cardinality = parent_uniqueness < 0.5 and child_uniqueness < 0.5
+    hierarchy_name = _has_hierarchical_reference_name(likely_child)
+
+    if both_are_low_cardinality:
+        return hierarchy_name
+    if child_is_low_cardinality and not hierarchy_name:
+        return False
+    if not hierarchy_name and name_score < config.minimum_name_similarity:
+        return False
+    return True
+
+
+def _infer_self_referential_relationships(
+    inventory: Sequence[_ColumnCandidate],
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+    measurement_cache: dict[tuple[str, int], _ValueMeasurement],
+) -> list[dict[str, Any]]:
+    """Evaluate isolated same-table candidates using the unary evidence path."""
+    relationships: list[dict[str, Any]] = []
+    for left, right, name_score, type_score in _self_referential_candidates(inventory, config):
+        relationship = _evaluate_pair(
+            left,
+            right,
+            name_score,
+            type_score,
+            tables,
+            config,
+            config.target_sample_distinct_values,
+            any(
+                column.unique_count > config.maximum_exact_distinct_values
+                for column in inventory
+                if _is_eligible(column, config)
+            ),
+            measurement_cache,
+        )
+        if relationship is not None and relationship["confidence_level"] != "low":
+            relationship["relationship_kind"] = "self_referential"
+            relationships.append(relationship)
+    relationships.sort(
+        key=lambda relationship: (
+            relationship["parent_table"],
+            tuple(str(column) for column in relationship["parent_columns"]),
+            tuple(str(column) for column in relationship["child_columns"]),
+        )
+    )
+    return relationships
 
 
 def _table_column_affinity(column: _ColumnCandidate) -> bool:
@@ -903,4 +1361,31 @@ def infer_relationships(
             tuple(str(column) for column in relationship["child_columns"]),
         )
     )
-    return {"relationship_count": len(relationships), "relationships": relationships}
+    result: dict[str, Any] = {
+        "relationship_count": len(relationships),
+        "relationships": relationships,
+    }
+    if relationship_config.enable_composite_relationships:
+        composite_relationships = _infer_composite_relationships(inventory, tables, relationship_config)
+        result.update(
+            composite_relationship_count=len(composite_relationships),
+            composite_relationships=composite_relationships,
+        )
+    if relationship_config.enable_self_referential_relationships:
+        self_relationships = _infer_self_referential_relationships(
+            inventory,
+            tables,
+            relationship_config,
+            measurement_cache,
+        )
+        result.update(
+            self_relationship_count=len(self_relationships),
+            self_relationships=self_relationships,
+        )
+    if relationship_config.enable_composite_relationships or relationship_config.enable_self_referential_relationships:
+        result["total_relationship_count"] = (
+            len(relationships)
+            + len(result.get("composite_relationships", []))
+            + len(result.get("self_relationships", []))
+        )
+    return result

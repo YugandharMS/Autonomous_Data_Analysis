@@ -39,6 +39,30 @@ def _relationship_keys(result: dict[str, Any]) -> set[tuple[str, str, str, str]]
     }
 
 
+def _composite_relationship_keys(result: dict[str, Any]) -> set[tuple[str, tuple[str, ...], str, tuple[str, ...]]]:
+    return {
+        (
+            relationship["parent_table"],
+            tuple(relationship["parent_columns"]),
+            relationship["child_table"],
+            tuple(relationship["child_columns"]),
+        )
+        for relationship in result["composite_relationships"]
+    }
+
+
+def _self_relationship_keys(result: dict[str, Any]) -> set[tuple[str, str, str, str]]:
+    return {
+        (
+            relationship["parent_table"],
+            relationship["parent_columns"][0],
+            relationship["child_table"],
+            relationship["child_columns"][0],
+        )
+        for relationship in result["self_relationships"]
+    }
+
+
 def test_olist_known_relationships() -> None:
     """The real Olist tables expose the expected strong key relationships."""
     input_directory = _project_root() / "data" / "input" / "olist"
@@ -389,3 +413,348 @@ def test_imdb_remains_without_relationships_in_approximate_mode() -> None:
     result = _infer(loaded["tables"], config=config)
 
     assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_exact_composite_one_to_many() -> None:
+    tables = {
+        "parent": pd.DataFrame(
+            {
+                "country_code": ["IN", "IN", "US", "US", "UK"],
+                "customer_number": [1, 2, 1, 2, 1],
+            }
+        ),
+        "child": pd.DataFrame(
+            {
+                "country_code": ["IN", "IN", "IN", "US", "US", "UK"],
+                "customer_number": [1, 1, 2, 1, 2, 1],
+            }
+        ),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    key = ("parent", ("country_code", "customer_number"), "child", ("country_code", "customer_number"))
+    assert key in _composite_relationship_keys(result)
+    relationship = next(item for item in result["composite_relationships"] if item["parent_table"] == "parent")
+    assert relationship["relationship_type"] == "one_to_many"
+    assert relationship["measurement"]["measurement_mode"] == "exact"
+    assert relationship["measurement"]["child_coverage"] == 1.0
+    assert relationship["measurement"]["parent_coverage"] == 1.0
+
+
+def test_composite_key_works_when_components_are_individually_non_unique() -> None:
+    parent = [(region, number) for region in ("A", "B", "C") for number in (1, 2, 3)]
+    child = parent + [("A", 1), ("B", 2)]
+    tables = {
+        "parent": pd.DataFrame(parent, columns=["region", "number"]),
+        "child": pd.DataFrame(child, columns=["region", "number"]),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    assert ("parent", ("region", "number"), "child", ("region", "number")) in _composite_relationship_keys(result)
+
+
+def test_composite_one_to_one() -> None:
+    rows = [("A", 1), ("A", 2), ("B", 1), ("B", 2), ("C", 1)]
+    tables = {
+        "parent": pd.DataFrame(rows, columns=["region", "number"]),
+        "child": pd.DataFrame(rows, columns=["region", "number"]),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    relationship = result["composite_relationships"][0]
+    assert relationship["relationship_type"] == "one_to_one"
+
+
+def test_partial_composite_overlap() -> None:
+    parent = [(f"R{index // 10}", index) for index in range(100)]
+    child = parent[:70] + [("ORPHAN", index) for index in range(30)]
+    tables = {
+        "parent": pd.DataFrame(parent, columns=["region", "number"]),
+        "child": pd.DataFrame(child, columns=["region", "number"]),
+    }
+    result = _infer(
+        tables,
+        RelationshipConfig(enable_composite_relationships=True, minimum_score=0.5, medium_confidence=0.5),
+    )
+
+    relationship = result["composite_relationships"][0]
+    assert 0 < relationship["measurement"]["child_coverage"] < 1
+    assert 0 < relationship["measurement"]["parent_coverage"] < 1
+
+
+def test_composite_null_components_are_excluded() -> None:
+    tables = {
+        "parent": pd.DataFrame(
+            {"country_code": ["A", "A", "B", "B"], "number": [1, 2, 1, 2]}
+        ),
+        "child": pd.DataFrame(
+            {"country_code": ["A", "A", "B", None], "number": [1, None, 1, 2]}
+        ),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    relationship = result["composite_relationships"][0]
+    assert relationship["measurement"]["child_non_null_count"] == 2
+    assert relationship["measurement"]["child_coverage"] == 1.0
+
+
+def test_large_composite_relationship_uses_bounded_approximate_measurement() -> None:
+    parent = [(f"R{index % 100}", index) for index in range(2000)]
+    child = parent + [(parent[index][0], parent[index][1]) for index in range(500)]
+    tables = {
+        "parent": pd.DataFrame(parent, columns=["region", "number"]),
+        "child": pd.DataFrame(child, columns=["region", "number"]),
+    }
+    config = RelationshipConfig(
+        enable_composite_relationships=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+    result = _infer(tables, config)
+
+    relationship = result["composite_relationships"][0]
+    measurement = relationship["measurement"]
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["sampled_parent_count"] <= config.target_sample_distinct_values
+    assert measurement["sampled_child_count"] <= config.target_sample_distinct_values
+    assert 0 <= relationship["confidence"] <= 1
+    json.dumps(result)
+
+
+def test_composite_approximate_inference_is_deterministic() -> None:
+    rows = [(f"R{index % 100}", index) for index in range(2000)]
+    tables = {
+        "parent": pd.DataFrame(rows, columns=["region", "number"]),
+        "child": pd.DataFrame(rows, columns=["region", "number"]),
+    }
+    config = RelationshipConfig(
+        enable_composite_relationships=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+
+    assert _infer(tables, config) == _infer(tables, config)
+
+
+def test_disjoint_composite_values_are_rejected() -> None:
+    tables = {
+        "parent": pd.DataFrame(
+            [("A", index) for index in range(20)], columns=["region", "number"]
+        ),
+        "child": pd.DataFrame(
+            [("Z", index) for index in range(20)], columns=["region", "number"]
+        ),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    assert result["composite_relationship_count"] == 0
+
+
+def test_unrelated_high_cardinality_table_does_not_break_composite_relationship() -> None:
+    rows = [(f"R{index % 100}", index) for index in range(2000)]
+    tables = {
+        "parent": pd.DataFrame(rows, columns=["region", "number"]),
+        "child": pd.DataFrame(rows, columns=["region", "number"]),
+        "unrelated": pd.DataFrame(
+            [(f"X{index % 100}", index + 10000) for index in range(3000)],
+            columns=["region", "number"],
+        ),
+    }
+    config = RelationshipConfig(
+        enable_composite_relationships=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+    result = _infer(tables, config)
+
+    assert ("parent", ("region", "number"), "child", ("region", "number")) in _composite_relationship_keys(result)
+
+
+def test_reversed_child_column_order_preserves_mapping() -> None:
+    tables = {
+        "parent": pd.DataFrame(
+            {"country_code": ["A", "A", "B", "B"], "customer_number": [1, 2, 1, 2]}
+        ),
+        "child": pd.DataFrame(
+            {"customer_number": [1, 2, 1, 2], "country_code": ["A", "A", "B", "B"]}
+        ),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    assert (
+        "parent",
+        ("country_code", "customer_number"),
+        "child",
+        ("country_code", "customer_number"),
+    ) in _composite_relationship_keys(result)
+
+
+def test_low_cardinality_composite_domain_is_not_a_relationship() -> None:
+    values = [(region, segment) for region in ("A", "B", "C") for segment in ("X", "Y", "Z")]
+    tables = {
+        "first": pd.DataFrame(values * 3, columns=["region", "segment"]),
+        "second": pd.DataFrame(values * 3, columns=["region_name", "segment_label"]),
+    }
+    result = _infer(tables, RelationshipConfig(enable_composite_relationships=True))
+
+    assert result["composite_relationship_count"] == 0
+
+
+def test_composites_are_disabled_by_default() -> None:
+    tables = {
+        "parent": pd.DataFrame({"region": ["A", "B"], "number": [1, 1]}),
+        "child": pd.DataFrame({"region": ["A", "B"], "number": [1, 1]}),
+    }
+    result = _infer(tables)
+
+    assert set(result) == {"relationship_count", "relationships"}
+
+
+def test_basic_employee_self_reference() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {
+                "employee_id": [1, 2, 3, 4, 5],
+                "manager_id": [None, 1, 1, 2, 2],
+                "name": ["A", "B", "C", "D", "E"],
+            }
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert ("employees", "employee_id", "employees", "manager_id") in _self_relationship_keys(result)
+    relationship = result["self_relationships"][0]
+    assert relationship["relationship_kind"] == "self_referential"
+    assert relationship["relationship_type"] == "one_to_many"
+
+
+def test_category_self_reference_is_domain_independent() -> None:
+    tables = {
+        "categories": pd.DataFrame(
+            {
+                "category_id": [10, 20, 30, 40],
+                "parent_category_id": [None, 10, 10, 20],
+                "category_name": ["A", "B", "C", "D"],
+            }
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert ("categories", "category_id", "categories", "parent_category_id") in _self_relationship_keys(result)
+
+
+def test_self_reference_repeated_child_values_and_nulls() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {"employee_id": [1, 2, 3, 4], "manager_id": [None, 1, 1, 2]}
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    relationship = result["self_relationships"][0]
+    assert relationship["parent_columns"] == ["employee_id"]
+    assert relationship["child_columns"] == ["manager_id"]
+    assert relationship["measurement"]["child_non_null_count"] == 3
+    assert relationship["measurement"]["child_coverage"] == 1.0
+
+
+def test_self_reference_never_pairs_a_column_with_itself() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {"employee_id": [1, 2, 3, 4], "manager_id": [None, 1, 1, 2]}
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert all(
+        relationship["parent_columns"] != relationship["child_columns"]
+        for relationship in result["self_relationships"]
+    )
+
+
+def test_unrelated_overlapping_same_table_columns_are_rejected() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {
+                "employee_id": [1, 2, 3, 4, 5],
+                "department_code": [1, 2, 1, 2, 1],
+                "office_code": [1, 2, 1, 2, 1],
+            }
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert result["self_relationship_count"] == 0
+
+
+def test_low_cardinality_same_table_domain_is_rejected() -> None:
+    tables = {
+        "records": pd.DataFrame(
+            {
+                "status": ["A", "B", "C", "A", "B", "C"],
+                "status_backup": ["A", "B", "C", "A", "B", "C"],
+            }
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert result["self_relationship_count"] == 0
+
+
+def test_self_reference_with_weaker_identifier_names() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {
+                "employee_number": [1, 2, 3, 4, 5],
+                "supervisor_number": [None, 1, 1, 2, 2],
+            }
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=True))
+
+    assert ("employees", "employee_number", "employees", "supervisor_number") in _self_relationship_keys(result)
+
+
+def test_self_reference_is_deterministic_and_json_serializable() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {
+                "employee_id": list(range(1000)),
+                "manager_id": [None] + [index // 2 for index in range(1, 1000)],
+            }
+        )
+    }
+    config = RelationshipConfig(
+        enable_self_referential_relationships=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+
+    first = _infer(tables, config)
+    second = _infer(tables, config)
+    assert first == second
+    assert first["self_relationships"][0]["measurement"]["measurement_mode"] == "approximate"
+    assert first["self_relationships"][0]["measurement"]["sampled_parent_count"] <= 200
+    json.dumps(first)
+
+
+def test_self_references_are_disabled_by_default() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {"employee_id": [1, 2, 3], "manager_id": [None, 1, 1]}
+        )
+    }
+    result = _infer(tables)
+
+    assert set(result) == {"relationship_count", "relationships"}
+
+
+def test_self_references_can_be_explicitly_disabled() -> None:
+    tables = {
+        "employees": pd.DataFrame(
+            {"employee_id": [1, 2, 3], "manager_id": [None, 1, 1]}
+        )
+    }
+    result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=False))
+
+    assert set(result) == {"relationship_count", "relationships"}
