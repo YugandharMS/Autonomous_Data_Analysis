@@ -51,12 +51,15 @@ class RelationshipConfig:
     minimum_composite_column_similarity: float = 0.50
     minimum_composite_group_similarity: float = 0.50
     enable_self_referential_relationships: bool = False
+    enable_identifier_like_text_relationships: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.enable_composite_relationships, bool):
             raise ValueError("enable_composite_relationships must be a boolean")
         if not isinstance(self.enable_self_referential_relationships, bool):
             raise ValueError("enable_self_referential_relationships must be a boolean")
+        if not isinstance(self.enable_identifier_like_text_relationships, bool):
+            raise ValueError("enable_identifier_like_text_relationships must be a boolean")
         if not 0 <= self.minimum_score <= 1:
             raise ValueError("minimum_score must be between 0 and 1")
         if not 0 <= self.medium_confidence <= self.high_confidence <= 1:
@@ -161,6 +164,21 @@ class _ValueMeasurement:
 
 
 _IDENTIFIER_WORDS = {"id", "identifier", "key", "code"}
+_TEXT_IDENTIFIER_WORDS = {
+    "id",
+    "identifier",
+    "key",
+    "code",
+    "uuid",
+    "sku",
+    "ref",
+    "reference",
+    "no",
+    "number",
+    "token",
+    "serial",
+    "email",
+}
 _HIERARCHICAL_REFERENCE_WORDS = {
     "ancestor",
     "manager",
@@ -170,6 +188,8 @@ _HIERARCHICAL_REFERENCE_WORDS = {
     "supervisor",
 }
 _TEXT_TYPES = {"text"}
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 # 128-bit BLAKE2b digest. Large enough that accidental collisions are
 # negligible for any realistic dataset cardinality, while remaining a fixed,
@@ -200,10 +220,21 @@ def _name_similarity(left: Any, right: Any) -> float:
     return max(token_similarity, sequence_similarity)
 
 
-def _type_compatibility(left: _ColumnCandidate, right: _ColumnCandidate) -> float:
+def _type_compatibility(
+    left: _ColumnCandidate,
+    right: _ColumnCandidate,
+    config: RelationshipConfig | None = None,
+    *,
+    text_cache: Mapping[tuple[str, int], bool] | None = None,
+) -> float:
     left_type = left.logical_type
     right_type = right.logical_type
     if left_type in _TEXT_TYPES or right_type in _TEXT_TYPES:
+        if config is not None and config.enable_identifier_like_text_relationships:
+            left_text = left_type in _TEXT_TYPES and bool(text_cache.get((left.table_name, left.position), False)) if text_cache is not None else False
+            right_text = right_type in _TEXT_TYPES and bool(text_cache.get((right.table_name, right.position), False)) if text_cache is not None else False
+            if left_type in _TEXT_TYPES and right_type in _TEXT_TYPES and left_text and right_text:
+                return 1.0
         return 0.0
     if left_type == right_type:
         return 1.0
@@ -233,6 +264,105 @@ def _is_eligible(column: _ColumnCandidate, config: RelationshipConfig) -> bool:
     if column.uniqueness_ratio is None:
         return False
     return column.row_count > 0 and column.unique_count > 0
+
+
+def _is_identifier_like_text(
+    column: _ColumnCandidate,
+    text_cache: Mapping[tuple[str, int], bool] | None,
+) -> bool:
+    if text_cache is None:
+        return False
+    return bool(text_cache.get((column.table_name, column.position), False))
+
+
+def _is_relationship_eligible(
+    column: _ColumnCandidate,
+    config: RelationshipConfig,
+    text_cache: Mapping[tuple[str, int], bool] | None = None,
+) -> bool:
+    if _is_eligible(column, config):
+        return True
+    if not config.enable_identifier_like_text_relationships:
+        return False
+    if column.logical_type not in _TEXT_TYPES:
+        return False
+    return _is_identifier_like_text(column, text_cache)
+
+
+def _text_identifier_shape_score(value: str) -> float:
+    if not value:
+        return 0.0
+    if _UUID_RE.fullmatch(value):
+        return 1.5
+    if _EMAIL_RE.fullmatch(value):
+        return 1.0
+    if re.fullmatch(r"[A-Z]{1,10}[-_][A-Z0-9]{1,}", value):
+        return 0.9
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,31}", value):
+        if re.search(r"\d", value) and re.search(r"[A-Za-z]", value) and not any(ch.isspace() for ch in value):
+            return 0.7
+    return 0.0
+
+
+def _text_natural_language_score(value: str) -> float:
+    if not value:
+        return 0.0
+    words = re.findall(r"\b[\w'-]+\b", value)
+    score = 0.0
+    if len(words) >= 3:
+        score += 1.0
+    if any(marker in value for marker in (".", "!", "?")):
+        score += 0.75
+    if sum(ch.isspace() for ch in value) >= 2:
+        score += 0.5
+    if len(value) > 40 and len(words) >= 2:
+        score += 0.5
+    return min(score, 2.5)
+
+
+def _classify_identifier_like_text(column: _ColumnCandidate, series: pd.Series) -> bool:
+    """Classify a text column as identifier-like using bounded, deterministic evidence."""
+    if column.logical_type not in _TEXT_TYPES:
+        return False
+    if column.row_count == 0 or column.unique_count < 2:
+        return False
+    sample_values: list[str] = []
+    total = len(series)
+    if total == 0:
+        return False
+    step = max(1, total // 256)
+    for position in range(0, total, step):
+        value = series.iloc[position]
+        if value is None or value is pd.NA:
+            continue
+        text = str(value).strip()
+        if not text:
+            continue
+        sample_values.append(text)
+        if len(sample_values) >= 256:
+            break
+    if not sample_values:
+        return False
+    normalized_name = normalize_column_name(column.column_name)
+    name_tokens = set(normalized_name.split("_")) if normalized_name else set()
+    name_signal = bool(name_tokens & _TEXT_IDENTIFIER_WORDS)
+    sample_distinct = len({text.casefold() for text in sample_values})
+    uniqueness_ratio = sample_distinct / len(sample_values)
+    shape_score = sum(_text_identifier_shape_score(text) for text in sample_values) / len(sample_values)
+    natural_language_score = sum(_text_natural_language_score(text) for text in sample_values) / len(sample_values)
+    if natural_language_score >= 0.8 and shape_score < 0.5 and not name_signal:
+        return False
+    if sample_distinct <= 10 and uniqueness_ratio <= 0.5 and shape_score < 0.4 and not name_signal:
+        return False
+    if name_signal and shape_score < 0.25 and uniqueness_ratio < 0.85:
+        return False
+    if shape_score >= 0.5 and uniqueness_ratio >= 0.5 and natural_language_score < 0.8:
+        return True
+    if name_signal and (shape_score >= 0.15 or uniqueness_ratio >= 0.8):
+        return True
+    if not name_signal and shape_score >= 0.7 and uniqueness_ratio >= 0.5:
+        return True
+    return False
 
 
 def _profile_records(profiles: Any) -> list[Mapping[str, Any]]:
@@ -833,14 +963,18 @@ def _get_or_build_measurement(
     return measurement
 
 
-def _candidate_pairs(inventory: list[_ColumnCandidate], config: RelationshipConfig) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
+def _candidate_pairs(
+    inventory: list[_ColumnCandidate],
+    config: RelationshipConfig,
+    text_cache: Mapping[tuple[str, int], bool] | None = None,
+) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
     pairs: list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]] = []
-    eligible = [column for column in inventory if _is_eligible(column, config)]
+    eligible = [column for column in inventory if _is_relationship_eligible(column, config, text_cache)]
     for index, left in enumerate(eligible):
         for right in eligible[index + 1 :]:
             if left.table_name == right.table_name:
                 continue
-            type_score = _type_compatibility(left, right)
+            type_score = _type_compatibility(left, right, config=config, text_cache=text_cache)
             if type_score == 0:
                 continue
             name_score = _name_similarity(left.column_name, right.column_name)
@@ -848,13 +982,7 @@ def _candidate_pairs(inventory: list[_ColumnCandidate], config: RelationshipConf
             right_unique = right.uniqueness_ratio or 0.0
             if max(left_unique, right_unique) < config.minimum_parent_uniqueness and name_score < config.minimum_name_similarity:
                 continue
-            # Use the combined distinct count across both sides for cardinality
-            # gating.  This prevents rejecting valid pairs where one side has
-            # duplicate keys that reduce its individual unique_count below the
-            # threshold while the joint pool of values is still large enough.
             combined_distinct = max(left.unique_count, right.unique_count)
-            # Also consider that the rows themselves may be enough even when
-            # duplicates push unique_count below minimum_key_cardinality.
             max_row_count = max(left.row_count, right.row_count)
             if combined_distinct < config.minimum_key_cardinality and max_row_count < config.minimum_key_cardinality:
                 continue
@@ -865,11 +993,12 @@ def _candidate_pairs(inventory: list[_ColumnCandidate], config: RelationshipConf
 def _self_referential_candidates(
     inventory: Sequence[_ColumnCandidate],
     config: RelationshipConfig,
+    text_cache: Mapping[tuple[str, int], bool] | None = None,
 ) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
     """Generate one conservative unordered candidate per same-table pair."""
     by_table: dict[str, list[_ColumnCandidate]] = {}
     for column in inventory:
-        if _is_eligible(column, config):
+        if _is_relationship_eligible(column, config, text_cache):
             by_table.setdefault(column.table_name, []).append(column)
 
     candidates: list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]] = []
@@ -877,7 +1006,7 @@ def _self_referential_candidates(
         columns = sorted(by_table[table_name], key=lambda column: (column.position, str(column.column_name)))
         for index, left in enumerate(columns):
             for right in columns[index + 1 :]:
-                type_score = _type_compatibility(left, right)
+                type_score = _type_compatibility(left, right, config=config, text_cache=text_cache)
                 if type_score == 0:
                     continue
                 name_score = _name_similarity(left.column_name, right.column_name)
@@ -924,10 +1053,11 @@ def _infer_self_referential_relationships(
     tables: Mapping[str, pd.DataFrame],
     config: RelationshipConfig,
     measurement_cache: dict[tuple[str, int], _ValueMeasurement],
+    text_cache: Mapping[tuple[str, int], bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate isolated same-table candidates using the unary evidence path."""
     relationships: list[dict[str, Any]] = []
-    for left, right, name_score, type_score in _self_referential_candidates(inventory, config):
+    for left, right, name_score, type_score in _self_referential_candidates(inventory, config, text_cache):
         relationship = _evaluate_pair(
             left,
             right,
@@ -1201,6 +1331,36 @@ def _is_shared_domain(
     return False
 
 
+def _is_shared_text_domain(
+    parent: _ColumnCandidate,
+    child: _ColumnCandidate,
+    name_score: float,
+    measurement: dict[str, Any],
+) -> bool:
+    """Reject obvious shared categorical text domains without affecting real keys."""
+    if parent.logical_type not in _TEXT_TYPES or child.logical_type not in _TEXT_TYPES:
+        return False
+    parent_uniqueness = parent.uniqueness_ratio or 0.0
+    child_uniqueness = child.uniqueness_ratio or 0.0
+    if max(parent_uniqueness, child_uniqueness) >= 0.5:
+        return False
+    parent_distinct = measurement.get("parent_distinct_count", parent.unique_count)
+    child_distinct = measurement.get("child_distinct_count", child.unique_count)
+    overlap_count = measurement.get("overlap_count", 0)
+    max_distinct = max(parent_distinct, child_distinct)
+    min_distinct = min(parent_distinct, child_distinct)
+    if min_distinct <= 0:
+        return False
+    overlap_ratio = overlap_count / min_distinct if min_distinct else 0.0
+    if max_distinct > 20 or overlap_ratio < 0.5:
+        return False
+    if name_score >= 0.95:
+        return False
+    if _has_identifier_name(parent) or _has_identifier_name(child):
+        return False
+    return True
+
+
 def _evaluate_pair(
     left: _ColumnCandidate,
     right: _ColumnCandidate,
@@ -1235,6 +1395,8 @@ def _evaluate_pair(
 
     # --- Shared-domain guard ------------------------------------------------
     if _is_shared_domain(parent, child, name_score, measurement):
+        return None
+    if _is_shared_text_domain(parent, child, name_score, measurement):
         return None
 
     child_coverage = measurement["child_coverage"]
@@ -1288,6 +1450,27 @@ def _coerce_config(config: RelationshipConfig | Mapping[str, Any] | None) -> Rel
     return RelationshipConfig(**dict(config))
 
 
+def _build_identifier_like_text_cache(
+    inventory: Sequence[_ColumnCandidate],
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+) -> dict[tuple[str, int], bool]:
+    cache: dict[tuple[str, int], bool] = {}
+    if not config.enable_identifier_like_text_relationships:
+        return cache
+    for column in inventory:
+        if column.logical_type not in _TEXT_TYPES:
+            continue
+        if column.table_name not in tables:
+            continue
+        dataframe = tables[column.table_name]
+        if not isinstance(dataframe, pd.DataFrame):
+            continue
+        series = dataframe.iloc[:, column.position]
+        cache[(column.table_name, column.position)] = _classify_identifier_like_text(column, series)
+    return cache
+
+
 def infer_relationships(
     tables: Mapping[str, pd.DataFrame],
     profiles: Any,
@@ -1313,12 +1496,13 @@ def infer_relationships(
     known_tables = {str(name) for name in tables}
     if any(column.table_name not in known_tables for column in inventory):
         raise ValueError("Profiles contain a table not present in tables")
-    candidates = _candidate_pairs(inventory, relationship_config)
+    text_cache = _build_identifier_like_text_cache(inventory, tables, relationship_config)
+    candidates = _candidate_pairs(inventory, relationship_config, text_cache)
 
     # Decide once per run whether any eligible column needs the common bounded
     # hash-ranked representation. The same target-N rule is then used for
     # every approximate column and for exact columns in mixed comparisons.
-    eligible_columns = [column for column in inventory if _is_eligible(column, relationship_config)]
+    eligible_columns = [column for column in inventory if _is_relationship_eligible(column, relationship_config, text_cache)]
     needs_hashed_values = any(
         column.unique_count > relationship_config.maximum_exact_distinct_values
         for column in eligible_columns
@@ -1377,6 +1561,7 @@ def infer_relationships(
             tables,
             relationship_config,
             measurement_cache,
+            text_cache,
         )
         result.update(
             self_relationship_count=len(self_relationships),

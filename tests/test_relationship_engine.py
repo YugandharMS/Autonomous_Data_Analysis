@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pprint import pprint
 from pathlib import Path
@@ -24,6 +25,23 @@ def _infer(
     config: RelationshipConfig | None = None,
 ) -> dict[str, Any]:
     profiles = profile_tables(tables)
+    return infer_relationships(tables, profiles, config=config)
+
+
+def _infer_with_logical_type_overrides(
+    tables: dict[str, pd.DataFrame],
+    logical_type_overrides: dict[tuple[str, str], str],
+    config: RelationshipConfig | None = None,
+) -> dict[str, Any]:
+    profiles = copy.deepcopy(profile_tables(tables))
+    for profile in profiles.get("tables", []):
+        table_name = profile.get("table_name")
+        for column in profile.get("columns", []):
+            override = logical_type_overrides.get((str(table_name), str(column.get("name"))))
+            if override is None:
+                continue
+            column["logical_type"] = override
+            column["role_hints"] = [override]
     return infer_relationships(tables, profiles, config=config)
 
 
@@ -758,3 +776,243 @@ def test_self_references_can_be_explicitly_disabled() -> None:
     result = _infer(tables, RelationshipConfig(enable_self_referential_relationships=False))
 
     assert set(result) == {"relationship_count", "relationships"}
+
+
+def test_identifier_like_text_foreign_key_is_discovered() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003", "CUST-004", "CUST-005"]}),
+        "orders": pd.DataFrame({"customer_code": ["CUST-001", "CUST-001", "CUST-002", "CUST-003", "CUST-005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert ("customers", "customer_code", "orders", "customer_code") in _relationship_keys(result)
+    relationship = result["relationships"][0]
+    assert relationship["relationship_type"] in {"one_to_many", "one_to_one"}
+    assert relationship["measurement"]["measurement_mode"] in {"exact", "approximate"}
+
+
+def test_identifier_like_sku_code_relationship_is_discovered() -> None:
+    tables = {
+        "products": pd.DataFrame({"sku": ["SKU-10001", "SKU-10002", "SKU-10003", "SKU-10004", "SKU-10005"]}),
+        "order_items": pd.DataFrame({"sku": ["SKU-10001", "SKU-10001", "SKU-10002", "SKU-10003", "SKU-10004", "SKU-10005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("products", "sku"): "text", ("order_items", "sku"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert ("products", "sku", "order_items", "sku") in _relationship_keys(result)
+
+
+def test_identifier_like_uuid_relationship_is_discovered() -> None:
+    tables = {
+        "users": pd.DataFrame({
+            "registration_uuid": [
+                "550e8400-e29b-41d4-a716-446655440000",
+                "550e8400-e29b-41d4-a716-446655440001",
+                "550e8400-e29b-41d4-a716-446655440002",
+                "550e8400-e29b-41d4-a716-446655440003",
+                "550e8400-e29b-41d4-a716-446655440004",
+            ]
+        }),
+        "sessions": pd.DataFrame({
+            "registration_uuid": [
+                "550e8400-e29b-41d4-a716-446655440000",
+                "550e8400-e29b-41d4-a716-446655440001",
+                "550e8400-e29b-41d4-a716-446655440001",
+                "550e8400-e29b-41d4-a716-446655440003",
+                "550e8400-e29b-41d4-a716-446655440004",
+            ]
+        }),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("users", "registration_uuid"): "text", ("sessions", "registration_uuid"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert ("users", "registration_uuid", "sessions", "registration_uuid") in _relationship_keys(result)
+
+
+def test_free_form_description_text_does_not_become_a_relationship() -> None:
+    tables = {
+        "parent": pd.DataFrame({"description": ["This product arrived late.", "Excellent quality and fast delivery.", "The customer complained about the packaging.", "Large apartment near the city center.", "The order was processed quickly."]}),
+        "child": pd.DataFrame({"description": ["This product arrived late.", "Large apartment near the city center.", "Excellent quality and fast delivery.", "The customer complained about the packaging.", "The order was processed quickly."]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("parent", "description"): "text", ("child", "description"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_high_uniqueness_free_text_is_not_treated_as_identifier() -> None:
+    tables = {
+        "parent": pd.DataFrame({
+            "review": [
+                "Customer requested delivery after 5 PM.",
+                "Packaging arrived damaged but product worked.",
+                "Delivery was fast and packaging excellent.",
+                "Customer requested a different color option.",
+                "Product matched the description exactly.",
+            ]
+        }),
+        "child": pd.DataFrame({
+            "review": [
+                "Customer requested delivery after 5 PM.",
+                "Packaging arrived damaged but product worked.",
+                "Delivery was fast and packaging excellent.",
+                "Customer requested a different color option.",
+                "Product matched the description exactly.",
+            ]
+        }),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("parent", "review"): "text", ("child", "review"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_low_cardinality_text_domains_do_not_become_relationships() -> None:
+    tables = {
+        "departments": pd.DataFrame({"department_code": ["D1", "D2", "D3", "D1", "D2", "D3"]}),
+        "offices": pd.DataFrame({"office_code": ["D1", "D2", "D3", "D1", "D2", "D3"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("departments", "department_code"): "text", ("offices", "office_code"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_numeric_text_bridging_does_not_happen() -> None:
+    tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["1", "2", "3", "4", "5"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_string_self_reference_is_discovered() -> None:
+    tables = {
+        "categories": pd.DataFrame(
+            {
+                "category_code": ["CAT-A", "CAT-B", "CAT-C", "CAT-D"],
+                "parent_category_code": [None, "CAT-A", "CAT-A", "CAT-B"],
+            }
+        )
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("categories", "category_code"): "text", ("categories", "parent_category_code"): "text"},
+        RelationshipConfig(
+            enable_self_referential_relationships=True,
+            enable_identifier_like_text_relationships=True,
+        ),
+    )
+
+    assert ("categories", "category_code", "categories", "parent_category_code") in _self_relationship_keys(result)
+
+
+def test_approximate_string_identifier_uses_bounded_sampling() -> None:
+    parent_ids = [f"CUSTOMER-{index:06d}" for index in range(5000)]
+    child_ids = [value for value in parent_ids for _ in range(2)]
+    tables = {
+        "parent": pd.DataFrame({"customer_code": parent_ids}),
+        "child": pd.DataFrame({"customer_code": child_ids}),
+    }
+    config = RelationshipConfig(
+        enable_identifier_like_text_relationships=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=500,
+    )
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("parent", "customer_code"): "text", ("child", "customer_code"): "text"},
+        config,
+    )
+
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["sampled_parent_count"] <= config.target_sample_distinct_values
+    assert measurement["sampled_child_count"] <= config.target_sample_distinct_values
+    json.dumps(result)
+
+
+def test_identifier_like_text_inference_is_deterministic() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003", "CUST-004", "CUST-005"]}),
+        "orders": pd.DataFrame({"customer_code": ["CUST-001", "CUST-001", "CUST-002", "CUST-003", "CUST-005"]}),
+    }
+    config = RelationshipConfig(enable_identifier_like_text_relationships=True)
+    logical_type_overrides = {
+        ("customers", "customer_code"): "text",
+        ("orders", "customer_code"): "text",
+    }
+
+    first = _infer_with_logical_type_overrides(tables, logical_type_overrides, config)
+    second = _infer_with_logical_type_overrides(tables, logical_type_overrides, config)
+    assert first == second
+
+
+def test_identifier_like_text_relationships_are_disabled_by_default() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003", "CUST-004", "CUST-005"]}),
+        "orders": pd.DataFrame({"customer_code": ["CUST-001", "CUST-001", "CUST-002", "CUST-003", "CUST-005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_identifier_like_text_relationships_can_be_explicitly_disabled() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003", "CUST-004", "CUST-005"]}),
+        "orders": pd.DataFrame({"customer_code": ["CUST-001", "CUST-001", "CUST-002", "CUST-003", "CUST-005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=False),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_identifier_like_text_relationships_do_not_mutate_input_dataframes() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003"]}),
+        "orders": pd.DataFrame({"customer_code": ["CUST-001", "CUST-002", "CUST-003"]}),
+    }
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+
+    _infer_with_logical_type_overrides(
+        tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])
