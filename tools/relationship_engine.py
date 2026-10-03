@@ -52,6 +52,7 @@ class RelationshipConfig:
     minimum_composite_group_similarity: float = 0.50
     enable_self_referential_relationships: bool = False
     enable_identifier_like_text_relationships: bool = False
+    enable_numeric_text_bridging: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.enable_composite_relationships, bool):
@@ -60,6 +61,8 @@ class RelationshipConfig:
             raise ValueError("enable_self_referential_relationships must be a boolean")
         if not isinstance(self.enable_identifier_like_text_relationships, bool):
             raise ValueError("enable_identifier_like_text_relationships must be a boolean")
+        if not isinstance(self.enable_numeric_text_bridging, bool):
+            raise ValueError("enable_numeric_text_bridging must be a boolean")
         if not 0 <= self.minimum_score <= 1:
             raise ValueError("minimum_score must be between 0 and 1")
         if not 0 <= self.medium_confidence <= self.high_confidence <= 1:
@@ -188,6 +191,7 @@ _HIERARCHICAL_REFERENCE_WORDS = {
     "supervisor",
 }
 _TEXT_TYPES = {"text"}
+_INTEGER_TEXT_RE = re.compile(r"^[+-]?\d+$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -226,9 +230,18 @@ def _type_compatibility(
     config: RelationshipConfig | None = None,
     *,
     text_cache: Mapping[tuple[str, int], bool] | None = None,
+    numeric_text_cache: Mapping[tuple[str, int], bool] | None = None,
 ) -> float:
     left_type = left.logical_type
     right_type = right.logical_type
+    if {left_type, right_type} == {"numeric", "text"}:
+        if config is not None and config.enable_numeric_text_bridging:
+            text_column = left if left_type in _TEXT_TYPES else right
+            if numeric_text_cache is not None and numeric_text_cache.get(
+                (text_column.table_name, text_column.position), False
+            ):
+                return 0.75
+        return 0.0
     if left_type in _TEXT_TYPES or right_type in _TEXT_TYPES:
         if config is not None and config.enable_identifier_like_text_relationships:
             left_text = left_type in _TEXT_TYPES and bool(text_cache.get((left.table_name, left.position), False)) if text_cache is not None else False
@@ -365,6 +378,28 @@ def _classify_identifier_like_text(column: _ColumnCandidate, series: pd.Series) 
     return False
 
 
+def _classify_numeric_text_bridge(column: _ColumnCandidate, series: pd.Series) -> bool:
+    """Allow numeric/text bridging only for strongly identifier-like integer text."""
+    if column.logical_type not in _TEXT_TYPES or column.row_count == 0 or column.unique_count < 2:
+        return False
+    sample_values: list[Any] = []
+    total = len(series)
+    step = max(1, total // 256)
+    for position in range(0, total, step):
+        value = series.iloc[position]
+        if _numeric_text_bridge_key(value) is not None or (value is not None and value is not pd.NA):
+            sample_values.append(value)
+        if len(sample_values) >= 256:
+            break
+    if not sample_values:
+        return False
+    integer_like_count = sum(_numeric_text_bridge_key(value) is not None for value in sample_values)
+    integer_like_ratio = integer_like_count / len(sample_values)
+    if integer_like_ratio < 0.95:
+        return False
+    return _has_identifier_name(column)
+
+
 def _profile_records(profiles: Any) -> list[Mapping[str, Any]]:
     if isinstance(profiles, Mapping) and isinstance(profiles.get("tables"), Sequence):
         return [record for record in profiles["tables"] if isinstance(record, Mapping)]
@@ -420,6 +455,25 @@ def _comparison_key(value: Any) -> Any | None:
         return (type(value).__name__, json.dumps(value, sort_keys=True, default=str))
     except (TypeError, ValueError):
         return (type(value).__name__, repr(value))
+
+
+def _numeric_text_bridge_key(value: Any) -> tuple[str, int] | None:
+    """Return an integer bridge key without changing ordinary comparison semantics."""
+    if value is None or value is pd.NA or isinstance(value, (bool, np.bool_)):
+        return None
+    if isinstance(value, (np.integer, int)):
+        return ("bridge_integer", int(value))
+    if isinstance(value, (np.floating, float)):
+        numeric_value = float(value)
+        if not math.isfinite(numeric_value) or not numeric_value.is_integer():
+            return None
+        return ("bridge_integer", int(numeric_value))
+    if isinstance(value, str):
+        text = value.strip()
+        if _INTEGER_TEXT_RE.fullmatch(text) is None:
+            return None
+        return ("bridge_integer", int(text))
+    return None
 
 
 def _stable_hash(key: Any) -> int:
@@ -527,6 +581,61 @@ def _build_approximate_measurement(
         non_null_count += 1
         hashed_key = _stable_hash(key)
         _push_bounded_hash(hashed, hashed_key, target_sample_distinct_values)
+    hashed_values = frozenset(value for _, value in hashed)
+    sampling_fraction = min(1.0, target_sample_distinct_values / max(profiled_distinct_count, 1))
+    return _ValueMeasurement(
+        mode="approximate",
+        distinct_count=profiled_distinct_count,
+        non_null_count=non_null_count,
+        exact_values=None,
+        hashed_values=hashed_values,
+        sample_size=len(hashed_values),
+        sampling_fraction=sampling_fraction,
+    )
+
+
+def _build_exact_bridge_measurement(
+    series: pd.Series,
+    target_sample_distinct_values: int,
+    needs_hashed_values: bool,
+) -> _ValueMeasurement:
+    values: set[Any] = set()
+    non_null_count = 0
+    for value in series:
+        key = _numeric_text_bridge_key(value)
+        if key is None:
+            continue
+        non_null_count += 1
+        values.add(key)
+    exact_values = frozenset(values)
+    return _ValueMeasurement(
+        mode="exact",
+        distinct_count=len(exact_values),
+        non_null_count=non_null_count,
+        exact_values=exact_values,
+        hashed_values=(
+            _bounded_hash_selection(exact_values, target_sample_distinct_values)
+            if needs_hashed_values
+            else frozenset()
+        ),
+        sample_size=len(exact_values),
+        sampling_fraction=1.0,
+    )
+
+
+def _build_approximate_bridge_measurement(
+    series: pd.Series,
+    profiled_distinct_count: int,
+    target_sample_distinct_values: int,
+) -> _ValueMeasurement:
+    hashed: list[tuple[int, int]] = []
+    non_null_count = 0
+    for value in series:
+        key = _numeric_text_bridge_key(value)
+        if key is None:
+            continue
+        non_null_count += 1
+        _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
     hashed_values = frozenset(value for _, value in hashed)
     sampling_fraction = min(1.0, target_sample_distinct_values / max(profiled_distinct_count, 1))
     return _ValueMeasurement(
@@ -963,24 +1072,87 @@ def _get_or_build_measurement(
     return measurement
 
 
+def _get_or_build_bridge_measurement(
+    column: _ColumnCandidate,
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+    needs_hashed_values: bool,
+    cache: dict[tuple[str, int], _ValueMeasurement],
+) -> _ValueMeasurement:
+    cache_key = (column.table_name, column.position)
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    series = tables[column.table_name].iloc[:, column.position]
+    if column.unique_count > config.maximum_exact_distinct_values:
+        measurement = _build_approximate_bridge_measurement(
+            series,
+            column.unique_count,
+            config.target_sample_distinct_values,
+        )
+    else:
+        measurement = _build_exact_bridge_measurement(
+            series,
+            config.target_sample_distinct_values,
+            needs_hashed_values,
+        )
+    cache[cache_key] = measurement
+    return measurement
+
+
+def _maximum_possible_relationship_score(
+    left: _ColumnCandidate,
+    right: _ColumnCandidate,
+    name_score: float,
+    type_score: float,
+    config: RelationshipConfig,
+) -> float:
+    """Return a metadata-only upper bound for the final relationship score."""
+    score_upper_bound = {
+        "name_similarity": name_score,
+        "type_compatibility": type_score,
+        "parent_uniqueness": max(left.uniqueness_ratio or 0.0, right.uniqueness_ratio or 0.0),
+        "child_cardinality": 1.0,
+        "child_coverage": 1.0,
+        "parent_coverage": 1.0,
+    }
+    total_weight = sum(config.weights.values())
+    return sum(config.weights[name] * value for name, value in score_upper_bound.items()) / total_weight
+
+
 def _candidate_pairs(
     inventory: list[_ColumnCandidate],
     config: RelationshipConfig,
     text_cache: Mapping[tuple[str, int], bool] | None = None,
+    numeric_text_cache: Mapping[tuple[str, int], bool] | None = None,
 ) -> list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]]:
     pairs: list[tuple[_ColumnCandidate, _ColumnCandidate, float, float]] = []
-    eligible = [column for column in inventory if _is_relationship_eligible(column, config, text_cache)]
+    eligible = [
+        column
+        for column in inventory
+        if _is_relationship_eligible(column, config, text_cache)
+        or bool(numeric_text_cache and numeric_text_cache.get((column.table_name, column.position), False))
+    ]
     for index, left in enumerate(eligible):
         for right in eligible[index + 1 :]:
             if left.table_name == right.table_name:
                 continue
-            type_score = _type_compatibility(left, right, config=config, text_cache=text_cache)
+            type_score = _type_compatibility(
+                left,
+                right,
+                config=config,
+                text_cache=text_cache,
+                numeric_text_cache=numeric_text_cache,
+            )
             if type_score == 0:
                 continue
             name_score = _name_similarity(left.column_name, right.column_name)
-            left_unique = left.uniqueness_ratio or 0.0
-            right_unique = right.uniqueness_ratio or 0.0
-            if max(left_unique, right_unique) < config.minimum_parent_uniqueness and name_score < config.minimum_name_similarity:
+            if {left.logical_type, right.logical_type} == {"numeric", "text"}:
+                if name_score < config.minimum_name_similarity or not (
+                    _has_identifier_name(left) and _has_identifier_name(right)
+                ):
+                    continue
+            if _maximum_possible_relationship_score(left, right, name_score, type_score, config) < config.minimum_score:
                 continue
             combined_distinct = max(left.unique_count, right.unique_count)
             max_row_count = max(left.row_count, right.row_count)
@@ -1299,8 +1471,13 @@ def _is_shared_domain(
     child_distinct = measurement.get("child_distinct_count", child.unique_count)
     overlap_count = measurement.get("overlap_count", 0)
 
-    # If either side has high uniqueness, this is a genuine key.
-    if max(parent_uniqueness, child_uniqueness) >= 0.5:
+    # Categorical and boolean columns can still be shared domains when their
+    # distinct pools are small and heavily overlapping, even above 0.5
+    # uniqueness. Numeric and identifier-like relationships remain exempt.
+    domain_types = {"categorical", "boolean"}
+    if max(parent_uniqueness, child_uniqueness) >= 0.5 and not (
+        parent.logical_type in domain_types and child.logical_type in domain_types
+    ):
         return False
 
     # If either column has identifier-like naming, treat as a real key.
@@ -1371,25 +1548,43 @@ def _evaluate_pair(
     target_sample_distinct_values: int,
     needs_hashed_values: bool,
     measurement_cache: dict[tuple[str, int], _ValueMeasurement],
+    bridge_measurement_cache: dict[tuple[str, int], _ValueMeasurement] | None = None,
+    bridge_needs_hashed_values: bool = False,
 ) -> dict[str, Any] | None:
     parent, child = _choose_direction(left, right)
-    parent_values = _get_or_build_measurement(
-        parent,
-        tables,
-        config,
-        target_sample_distinct_values,
-        needs_hashed_values,
-        measurement_cache,
-    )
-    child_values = _get_or_build_measurement(
-        child,
-        tables,
-        config,
-        target_sample_distinct_values,
-        needs_hashed_values,
-        measurement_cache,
-    )
+    bridge_used = config.enable_numeric_text_bridging and {parent.logical_type, child.logical_type} == {"numeric", "text"}
+    if bridge_used:
+        if bridge_measurement_cache is None:
+            bridge_measurement_cache = {}
+        parent_values = _get_or_build_bridge_measurement(
+            parent, tables, config, bridge_needs_hashed_values, bridge_measurement_cache
+        )
+        child_values = _get_or_build_bridge_measurement(
+            child, tables, config, bridge_needs_hashed_values, bridge_measurement_cache
+        )
+    else:
+        parent_values = _get_or_build_measurement(
+            parent,
+            tables,
+            config,
+            target_sample_distinct_values,
+            needs_hashed_values,
+            measurement_cache,
+        )
+        child_values = _get_or_build_measurement(
+            child,
+            tables,
+            config,
+            target_sample_distinct_values,
+            needs_hashed_values,
+            measurement_cache,
+        )
     measurement = _measurement(parent_values, child_values, config)
+    if bridge_used:
+        measurement["numeric_text_bridge"] = True
+        measurement["measurement_note"] = (
+            "integer-only numeric/text bridge comparison; leading-zero variants are normalized"
+        )
     if measurement["overlap_count"] < config.minimum_overlap_count:
         return None
 
@@ -1426,6 +1621,7 @@ def _evaluate_pair(
         "evidence": {
             "name_similarity": round(name_score, 6),
             "type_compatibility": round(type_score, 6),
+            "numeric_text_bridge": bridge_used,
             "parent_uniqueness": parent_uniqueness,
             "child_uniqueness": child.uniqueness_ratio,
             "parent_identifier_evidence": dict(parent.identifier_evidence),
@@ -1471,6 +1667,25 @@ def _build_identifier_like_text_cache(
     return cache
 
 
+def _build_numeric_text_bridge_cache(
+    inventory: Sequence[_ColumnCandidate],
+    tables: Mapping[str, pd.DataFrame],
+    config: RelationshipConfig,
+) -> dict[tuple[str, int], bool]:
+    cache: dict[tuple[str, int], bool] = {}
+    if not config.enable_numeric_text_bridging:
+        return cache
+    for column in inventory:
+        if column.logical_type not in _TEXT_TYPES or column.table_name not in tables:
+            continue
+        dataframe = tables[column.table_name]
+        if isinstance(dataframe, pd.DataFrame):
+            cache[(column.table_name, column.position)] = _classify_numeric_text_bridge(
+                column, dataframe.iloc[:, column.position]
+            )
+    return cache
+
+
 def infer_relationships(
     tables: Mapping[str, pd.DataFrame],
     profiles: Any,
@@ -1497,7 +1712,8 @@ def infer_relationships(
     if any(column.table_name not in known_tables for column in inventory):
         raise ValueError("Profiles contain a table not present in tables")
     text_cache = _build_identifier_like_text_cache(inventory, tables, relationship_config)
-    candidates = _candidate_pairs(inventory, relationship_config, text_cache)
+    numeric_text_cache = _build_numeric_text_bridge_cache(inventory, tables, relationship_config)
+    candidates = _candidate_pairs(inventory, relationship_config, text_cache, numeric_text_cache)
 
     # Decide once per run whether any eligible column needs the common bounded
     # hash-ranked representation. The same target-N rule is then used for
@@ -1517,6 +1733,17 @@ def infer_relationships(
         measurement_cache = _prebuild_approximate_cache(eligible_columns, tables, relationship_config)
     else:
         measurement_cache = {}
+    bridge_columns = [
+        column
+        for column in inventory
+        if _is_relationship_eligible(column, relationship_config, text_cache)
+        or bool(numeric_text_cache.get((column.table_name, column.position), False))
+    ]
+    bridge_needs_hashed_values = any(
+        column.unique_count > relationship_config.maximum_exact_distinct_values
+        for column in bridge_columns
+    )
+    bridge_measurement_cache: dict[tuple[str, int], _ValueMeasurement] = {}
 
     relationships: list[dict[str, Any]] = []
     for left, right, name_score, type_score in candidates:
@@ -1530,6 +1757,8 @@ def infer_relationships(
             relationship_config.target_sample_distinct_values,
             needs_hashed_values,
             measurement_cache,
+            bridge_measurement_cache,
+            bridge_needs_hashed_values,
         )
         if relationship is not None:
             # Only include relationships that meet the reportable threshold.

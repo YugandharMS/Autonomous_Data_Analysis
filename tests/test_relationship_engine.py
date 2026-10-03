@@ -10,6 +10,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
+import tools.relationship_engine as relationship_engine
 
 from tools.data_loader import discover_sources, load_source
 from tools.profiler import profile_tables
@@ -1016,3 +1017,231 @@ def test_identifier_like_text_relationships_do_not_mutate_input_dataframes() -> 
 
     for name, dataframe in tables.items():
         pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def _numeric_text_bridge_tables(child_values: list[str]) -> dict[str, pd.DataFrame]:
+    return {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": child_values}),
+    }
+
+
+def _infer_numeric_text_bridge(
+    tables: dict[str, pd.DataFrame],
+    config: RelationshipConfig | None = None,
+) -> dict[str, Any]:
+    return _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        config,
+    )
+
+
+def test_numeric_text_bridge_matches_integer_strings() -> None:
+    result = _infer_numeric_text_bridge(
+        _numeric_text_bridge_tables(["1", "2", "3", "4", "5"]),
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    relationship = result["relationships"][0]
+    assert ("parent", "customer_id", "child", "customer_id") in _relationship_keys(result)
+    assert relationship["measurement"]["overlap_count"] == 5
+    assert relationship["measurement"]["child_coverage"] == 1.0
+    assert relationship["measurement"]["parent_coverage"] == 1.0
+    assert relationship["measurement"]["numeric_text_bridge"] is True
+    assert relationship["evidence"]["numeric_text_bridge"] is True
+
+
+def test_numeric_text_bridge_matches_leading_zero_strings() -> None:
+    result = _infer_numeric_text_bridge(
+        _numeric_text_bridge_tables(["001", "002", "003", "004", "005"]),
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert ("parent", "customer_id", "child", "customer_id") in _relationship_keys(result)
+
+
+def test_numeric_text_bridge_matches_mixed_zero_padding() -> None:
+    result = _infer_numeric_text_bridge(
+        _numeric_text_bridge_tables(["1", "02", "003", "0004", "5"]),
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert result["relationships"][0]["measurement"]["overlap_count"] == 5
+
+
+def test_numeric_text_bridge_preserves_one_to_many_type() -> None:
+    tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["001", "001", "002", "003", "004", "005"]}),
+    }
+    result = _infer_numeric_text_bridge(tables, RelationshipConfig(enable_numeric_text_bridging=True))
+
+    assert result["relationships"][0]["relationship_type"] == "one_to_many"
+
+
+def test_numeric_text_bridge_is_disabled_by_default_and_explicitly() -> None:
+    tables = _numeric_text_bridge_tables(["001", "002", "003", "004", "005"])
+
+    assert _infer_numeric_text_bridge(tables) == {"relationship_count": 0, "relationships": []}
+    assert _infer_numeric_text_bridge(
+        tables,
+        RelationshipConfig(enable_numeric_text_bridging=False),
+    ) == {"relationship_count": 0, "relationships": []}
+
+
+def test_numeric_text_bridge_rejects_unrelated_measure_and_text_values() -> None:
+    tables = {
+        "measurements": pd.DataFrame({"quantity": [1, 2, 3, 4, 5]}),
+        "events": pd.DataFrame({"quantity_text": ["1", "2", "3", "4", "5"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("events", "quantity_text"): "text"},
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_numeric_text_bridge_rejects_non_integer_text() -> None:
+    tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["1.5", "2.5", "3.5", "4.5", "5.5"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_numeric_text_bridge_rejects_mixed_free_text() -> None:
+    tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["001", "002", "pending", "damaged", "005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_numeric_text_bridge_uses_related_identifier_names() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": [1, 2, 3, 4, 5]}),
+        "orders": pd.DataFrame({"external_customer_code": ["001", "002", "003", "004", "005"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("orders", "external_customer_code"): "text"},
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert ("customers", "customer_code", "orders", "external_customer_code") in _relationship_keys(result)
+
+
+def test_numeric_text_bridge_uses_bounded_approximate_measurement() -> None:
+    parent_ids = list(range(5000))
+    tables = {
+        "parent": pd.DataFrame({"customer_id": parent_ids}),
+        "child": pd.DataFrame({"customer_id": [f"{value:06d}" for value in parent_ids]}),
+    }
+    config = RelationshipConfig(
+        enable_numeric_text_bridging=True,
+        maximum_exact_distinct_values=10,
+        target_sample_distinct_values=200,
+    )
+    first = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        config,
+    )
+    second = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        config,
+    )
+
+    relationship = first["relationships"][0]
+    measurement = relationship["measurement"]
+    assert first == second
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["sampled_parent_count"] <= config.target_sample_distinct_values
+    assert measurement["sampled_child_count"] <= config.target_sample_distinct_values
+    assert measurement["numeric_text_bridge"] is True
+    json.dumps(first)
+
+
+def test_numeric_text_bridge_does_not_mutate_input_dataframes() -> None:
+    tables = _numeric_text_bridge_tables(["001", "002", "003", "004", "005"])
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+
+    _infer_numeric_text_bridge(tables, RelationshipConfig(enable_numeric_text_bridging=True))
+
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def test_candidate_gate_preserves_low_uniqueness_strong_overlap_relationship() -> None:
+    tables = {
+        "customer_master": pd.DataFrame({"master_code": [1, 1, 2, 2, 3, 4, 5]}),
+        "buyer_transactions": pd.DataFrame({"reference_key": [1, 1, 2, 2, 3, 4, 5]}),
+    }
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+    config = RelationshipConfig()
+
+    first = _infer(tables, config)
+    second = _infer(tables, config)
+
+    assert first == second
+    assert ("customer_master", "master_code", "buyer_transactions", "reference_key") in _relationship_keys(first)
+    relationship = first["relationships"][0]
+    assert relationship["measurement"]["child_coverage"] == 1.0
+    assert relationship["measurement"]["parent_coverage"] == 1.0
+    assert relationship["evidence"]["parent_uniqueness"] < config.minimum_parent_uniqueness
+    assert relationship["evidence"]["name_similarity"] < config.minimum_name_similarity
+
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def test_candidate_gate_rejects_pair_below_maximum_possible_score() -> None:
+    tables = {
+        "aaaaaaaaaa": pd.DataFrame({"aaaaaaaaaa": [1] * 18 + [2, 2]}),
+        "zzzzzzzzzz": pd.DataFrame({"zzzzzzzzzz": ["A"] * 18 + ["B", "B"]}),
+    }
+    result = _infer(tables)
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_candidate_gate_allows_maximum_score_boundary() -> None:
+    tables = {
+        "customer_master": pd.DataFrame({"master_code": [1, 1, 2, 2, 3, 4, 5]}),
+        "buyer_transactions": pd.DataFrame({"reference_key": [1, 1, 2, 2, 3, 4, 5]}),
+    }
+    profiles = profile_tables(tables)
+    inventory = relationship_engine._build_inventory(profiles)
+    left = next(column for column in inventory if column.table_name == "buyer_transactions")
+    right = next(column for column in inventory if column.table_name == "customer_master")
+    name_score = relationship_engine._name_similarity(left.column_name, right.column_name)
+    type_score = relationship_engine._type_compatibility(left, right)
+    upper_bound = relationship_engine._maximum_possible_relationship_score(
+        left,
+        right,
+        name_score,
+        type_score,
+        RelationshipConfig(),
+    )
+    config = RelationshipConfig(minimum_score=upper_bound)
+
+    candidates = relationship_engine._candidate_pairs(inventory, config)
+
+    assert upper_bound == config.minimum_score
+    assert any(candidate[0:2] == (left, right) for candidate in candidates)
