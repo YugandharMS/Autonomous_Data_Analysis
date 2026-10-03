@@ -1362,3 +1362,277 @@ def test_numeric_text_bridge_does_not_match_text_placeholder() -> None:
     )
 
     assert result == {"relationship_count": 0, "relationships": []}
+
+
+def _junction_tables() -> dict[str, pd.DataFrame]:
+    return {
+        "students": pd.DataFrame({"student_id": [1, 2, 3, 4, 5]}),
+        "courses": pd.DataFrame({"course_id": [10, 11, 12, 13, 14]}),
+        "enrollments": pd.DataFrame(
+            {
+                "student_id": [1, 1, 2, 2, 3, 3, 4, 4, 5, 5],
+                "course_id": [10, 11, 10, 12, 11, 13, 12, 14, 13, 14],
+            }
+        ),
+    }
+
+
+def test_associative_table_detection_finds_classic_junction() -> None:
+    result = _infer(
+        _junction_tables(),
+        RelationshipConfig(enable_associative_table_detection=True),
+    )
+
+    assert result["associative_table_count"] == 1
+    assert result["associative_tables"] == [
+        {
+            "table": "enrollments",
+            "is_associative_table": True,
+            "foreign_key_columns": ["course_id", "student_id"],
+            "parent_tables": ["courses", "students"],
+            "relationship_group": "many_to_many",
+        }
+    ]
+    enrollment_edges = [
+        relationship
+        for relationship in result["relationships"]
+        if relationship["child_table"] == "enrollments"
+    ]
+    assert len(enrollment_edges) == 2
+    assert all(relationship["relationship_type"] == "one_to_many" for relationship in enrollment_edges)
+    assert all(relationship["confidence_level"] == "high" for relationship in enrollment_edges)
+    json.dumps(result)
+
+
+def test_associative_detection_is_opt_in() -> None:
+    result = _infer(_junction_tables())
+
+    assert "associative_table_count" not in result
+    assert "associative_tables" not in result
+
+
+def test_associative_detection_is_deterministic() -> None:
+    config = RelationshipConfig(enable_associative_table_detection=True)
+
+    assert _infer(_junction_tables(), config) == _infer(_junction_tables(), config)
+
+
+def test_associative_detection_rejects_single_parent_edge() -> None:
+    tables = _junction_tables()
+    tables.pop("courses")
+    tables["enrollments"] = tables["enrollments"][["student_id"]]
+
+    result = _infer(tables, RelationshipConfig(enable_associative_table_detection=True))
+
+    assert result["associative_table_count"] == 0
+    assert result["associative_tables"] == []
+
+
+def test_associative_detection_rejects_two_edges_to_same_parent() -> None:
+    tables = {
+        "users": pd.DataFrame({"user_id": [1, 2, 3, 4, 5]}),
+        "audit": pd.DataFrame(
+            {
+                "created_by": [1, 2, 3, 4, 5, 1],
+                "updated_by": [1, 1, 2, 3, 4, 5],
+            }
+        ),
+    }
+    result = _infer(tables, RelationshipConfig(enable_associative_table_detection=True))
+
+    assert result["associative_table_count"] == 0
+
+
+def test_associative_detection_rejects_payload_heavy_child_table() -> None:
+    tables = _junction_tables()
+    tables["enrollments"] = tables["enrollments"].assign(
+        enrolled_on=list(range(10)),
+        status=["active"] * 10,
+        amount=list(range(10)),
+    )
+
+    result = _infer(tables, RelationshipConfig(enable_associative_table_detection=True))
+
+    assert result["associative_table_count"] == 0
+
+
+def _review_candidate_tables() -> dict[str, pd.DataFrame]:
+    return {
+        "customer_master": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "orders": pd.DataFrame({"customer_id": [1, 2, 3, 999, 999]}),
+    }
+
+
+def _review_candidate_config(enabled: bool) -> RelationshipConfig:
+    return RelationshipConfig(
+        enable_review_candidates=enabled,
+        medium_confidence=0.90,
+        high_confidence=0.99,
+    )
+
+
+def test_low_confidence_candidate_is_surfaced_for_review() -> None:
+    result = _infer(_review_candidate_tables(), _review_candidate_config(True))
+
+    assert result["relationship_count"] == 0
+    assert result["relationships"] == []
+    assert result["review_candidate_count"] == 1
+    assert len(result["review_candidates"]) == 1
+    candidate = result["review_candidates"][0]
+    assert candidate["confidence_level"] == "low"
+    assert candidate["relationship_type"] == "one_to_many"
+    assert "evidence" in candidate and "measurement" in candidate
+
+
+def test_below_minimum_score_candidate_is_not_reviewed() -> None:
+    tables = {
+        "first": pd.DataFrame({"first_id": [1, 2, 3, 4, 5]}),
+        "second": pd.DataFrame({"second_id": [10, 11, 12, 13, 14]}),
+    }
+    result = _infer(tables, RelationshipConfig(enable_review_candidates=True))
+
+    assert result["relationship_count"] == 0
+    assert result["relationships"] == []
+    assert result["review_candidate_count"] == 0
+    assert result["review_candidates"] == []
+
+
+def test_review_mode_keeps_strong_relationships_primary() -> None:
+    result = _infer(
+        {
+            "parent": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5]}),
+            "child": pd.DataFrame({"parent_id": [1, 1, 2, 3, 4, 5]}),
+        },
+        RelationshipConfig(enable_review_candidates=True),
+    )
+
+    assert result["relationship_count"] == 1
+    assert len(result["relationships"]) == 1
+    assert result["relationships"][0]["confidence_level"] in {"medium", "high"}
+    assert result["review_candidate_count"] == 0
+    assert result["review_candidates"] == []
+
+
+def test_review_candidates_disabled_preserves_output_shape() -> None:
+    result = _infer(_review_candidate_tables(), _review_candidate_config(False))
+
+    assert "review_candidate_count" not in result
+    assert "review_candidates" not in result
+    assert result["relationship_count"] == 0
+    assert result["relationships"] == []
+
+
+def test_review_candidates_are_deterministic_json_serializable_and_immutable() -> None:
+    tables = _review_candidate_tables()
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+    config = _review_candidate_config(True)
+
+    first = _infer(tables, config)
+    second = _infer(tables, config)
+
+    assert first == second
+    json.dumps(first)
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def test_candidate_blocking_reduces_wide_schema_pair_work() -> None:
+    tables = {
+        f"table_{table_index}": pd.DataFrame(
+            {f"field{table_index}value{column_index}": list(range(5)) * 2 for column_index in range(8)}
+        )
+        for table_index in range(8)
+    }
+    inventory = relationship_engine._build_inventory(profile_tables(tables))
+    config = RelationshipConfig(enable_candidate_blocking=True)
+    eligible = [column for column in inventory if relationship_engine._is_eligible(column, config)]
+    unblocked_count = sum(
+        left.table_name != right.table_name
+        for index, left in enumerate(eligible)
+        for right in eligible[index + 1 :]
+    )
+    blocked_count = len(
+        relationship_engine._blocked_candidate_pairs(eligible, config, {}, {})
+    )
+
+    assert blocked_count < unblocked_count
+
+
+def test_candidate_blocking_disabled_matches_unblocked_reference() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"parent_id": [1, 1, 2, 3, 4, 5]}),
+        "other": pd.DataFrame({"source_code": [1, 2, 3, 4, 5]}),
+    }
+    reference = _infer(tables, RelationshipConfig(enable_candidate_blocking=False))
+    optimized = _infer(tables, RelationshipConfig(enable_candidate_blocking=True))
+
+    assert optimized == reference
+
+
+def test_candidate_blocking_preserves_supported_relationship_families() -> None:
+    numeric_tables = {
+        "master": pd.DataFrame({"source_code": [101, 102, 103, 104, 105]}),
+        "records": pd.DataFrame({"external_code": [101, 101, 102, 103, 104, 105]}),
+    }
+    assert _infer(numeric_tables, RelationshipConfig(enable_candidate_blocking=True)) == _infer(
+        numeric_tables, RelationshipConfig(enable_candidate_blocking=False)
+    )
+
+    text_tables = {
+        "customers": pd.DataFrame({"customer_code": ["C001", "C002", "C003", "C004", "C005"]}),
+        "orders": pd.DataFrame({"customer_code": ["C001", "C001", "C002", "C003", "C005"]}),
+    }
+    text_config = RelationshipConfig(
+        enable_candidate_blocking=True,
+        enable_identifier_like_text_relationships=True,
+    )
+    text_reference = _infer_with_logical_type_overrides(
+        text_tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        RelationshipConfig(enable_candidate_blocking=False, enable_identifier_like_text_relationships=True),
+    )
+    text_optimized = _infer_with_logical_type_overrides(
+        text_tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        text_config,
+    )
+    assert text_optimized == text_reference
+
+    bridge_tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["001", "002", "003", "004", "005"]}),
+    }
+    bridge_reference = _infer_with_logical_type_overrides(
+        bridge_tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_candidate_blocking=False, enable_numeric_text_bridging=True),
+    )
+    bridge_optimized = _infer_with_logical_type_overrides(
+        bridge_tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_candidate_blocking=True, enable_numeric_text_bridging=True),
+    )
+    assert bridge_optimized == bridge_reference
+
+
+def test_candidate_blocking_preserves_review_determinism_and_immutability() -> None:
+    tables = {
+        "customer_master": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "orders": pd.DataFrame({"customer_id": [1, 2, 3, 999, 999]}),
+    }
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+    config = RelationshipConfig(
+        enable_candidate_blocking=True,
+        enable_review_candidates=True,
+        medium_confidence=0.90,
+        high_confidence=0.99,
+    )
+    first = _infer(tables, config)
+    second = _infer(tables, config)
+
+    assert first == second
+    assert first["review_candidate_count"] == 1
+    json.dumps(first)
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])

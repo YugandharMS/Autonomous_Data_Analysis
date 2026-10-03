@@ -55,6 +55,9 @@ class RelationshipConfig:
     enable_numeric_text_bridging: bool = False
     enable_sentinel_detection: bool = True
     sentinel_frequency_share_threshold: float = 0.25
+    enable_associative_table_detection: bool = False
+    enable_review_candidates: bool = False
+    enable_candidate_blocking: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.enable_composite_relationships, bool):
@@ -67,6 +70,12 @@ class RelationshipConfig:
             raise ValueError("enable_numeric_text_bridging must be a boolean")
         if not isinstance(self.enable_sentinel_detection, bool):
             raise ValueError("enable_sentinel_detection must be a boolean")
+        if not isinstance(self.enable_associative_table_detection, bool):
+            raise ValueError("enable_associative_table_detection must be a boolean")
+        if not isinstance(self.enable_review_candidates, bool):
+            raise ValueError("enable_review_candidates must be a boolean")
+        if not isinstance(self.enable_candidate_blocking, bool):
+            raise ValueError("enable_candidate_blocking must be a boolean")
         if not 0 <= self.minimum_score <= 1:
             raise ValueError("minimum_score must be between 0 and 1")
         if not 0 <= self.medium_confidence <= self.high_confidence <= 1:
@@ -1285,6 +1294,81 @@ def _maximum_possible_relationship_score(
     return sum(config.weights[name] * value for name, value in score_upper_bound.items()) / total_weight
 
 
+def _candidate_block_keys(
+    column: _ColumnCandidate,
+    config: RelationshipConfig,
+    text_cache: Mapping[tuple[str, int], bool] | None,
+    numeric_text_cache: Mapping[tuple[str, int], bool] | None,
+) -> tuple[tuple[str, str], ...]:
+    """Return conservative metadata-only blocks for one scalar column."""
+    normalized_name = normalize_column_name(column.column_name)
+    tokens = tuple(
+        sorted(
+            token
+            for token in normalized_name.split("_")
+            if token and token not in _IDENTIFIER_WORDS and len(token) >= 3
+        )
+    )
+    blocks: set[tuple[str, str]] = set()
+    if tokens:
+        blocks.update(("token", token) for token in tokens)
+
+    identifier_like = _has_identifier_name(column)
+    text_identifier_like = bool(
+        text_cache and text_cache.get((column.table_name, column.position), False)
+    )
+    bridge_text_like = bool(
+        numeric_text_cache
+        and numeric_text_cache.get((column.table_name, column.position), False)
+    )
+    if identifier_like or text_identifier_like or bridge_text_like:
+        blocks.add(("identifier", "key"))
+
+    # Retain a conservative fallback for key-shaped metadata whose names do
+    # not share an entity token. This is metadata-only and never requires a
+    # value scan or a uniqueness threshold to enter the index.
+    if column.unique_count >= config.minimum_distinct_values and (
+        identifier_like
+        or text_identifier_like
+        or bridge_text_like
+        or bool(column.identifier_evidence.get("non_null_values_are_unique", False))
+    ):
+        blocks.add(("cardinality", column.logical_type))
+
+    return tuple(sorted(blocks))
+
+
+def _blocked_candidate_pairs(
+    eligible: Sequence[_ColumnCandidate],
+    config: RelationshipConfig,
+    text_cache: Mapping[tuple[str, int], bool] | None,
+    numeric_text_cache: Mapping[tuple[str, int], bool] | None,
+) -> list[tuple[_ColumnCandidate, _ColumnCandidate]]:
+    """Generate a deterministic union of cross-table pairs from metadata blocks."""
+    block_index: dict[tuple[str, str], list[_ColumnCandidate]] = {}
+    for column in eligible:
+        for block in _candidate_block_keys(column, config, text_cache, numeric_text_cache):
+            block_index.setdefault(block, []).append(column)
+
+    pair_index: dict[tuple[tuple[str, int], tuple[str, int]], tuple[_ColumnCandidate, _ColumnCandidate]] = {}
+    for block in sorted(block_index):
+        columns = sorted(block_index[block], key=lambda item: (item.table_name, item.position, str(item.column_name)))
+        for index, left in enumerate(columns):
+            for right in columns[index + 1 :]:
+                if left.table_name == right.table_name:
+                    continue
+                ordered = sorted(
+                    (left, right),
+                    key=lambda item: (item.table_name, item.position, str(item.column_name)),
+                )
+                pair_key = (
+                    (ordered[0].table_name, ordered[0].position),
+                    (ordered[1].table_name, ordered[1].position),
+                )
+                pair_index[pair_key] = (ordered[0], ordered[1])
+    return [pair_index[key] for key in sorted(pair_index)]
+
+
 def _candidate_pairs(
     inventory: list[_ColumnCandidate],
     config: RelationshipConfig,
@@ -1298,10 +1382,16 @@ def _candidate_pairs(
         if _is_relationship_eligible(column, config, text_cache)
         or bool(numeric_text_cache and numeric_text_cache.get((column.table_name, column.position), False))
     ]
-    for index, left in enumerate(eligible):
-        for right in eligible[index + 1 :]:
-            if left.table_name == right.table_name:
-                continue
+    if config.enable_candidate_blocking:
+        possible_pairs = _blocked_candidate_pairs(eligible, config, text_cache, numeric_text_cache)
+    else:
+        possible_pairs = [
+            (left, right)
+            for index, left in enumerate(eligible)
+            for right in eligible[index + 1 :]
+            if left.table_name != right.table_name
+        ]
+    for left, right in possible_pairs:
             type_score = _type_compatibility(
                 left,
                 right,
@@ -1875,6 +1965,72 @@ def _build_numeric_text_bridge_cache(
     return cache
 
 
+def _detect_associative_tables(
+    relationships: Sequence[Mapping[str, Any]],
+    inventory: Sequence[_ColumnCandidate],
+) -> list[dict[str, Any]]:
+    """Classify lightweight two-parent junction structures from accepted edges."""
+    columns_by_table: dict[str, set[str]] = {}
+    for column in inventory:
+        columns_by_table.setdefault(column.table_name, set()).add(_output_value(column.column_name))
+
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    seen: set[tuple[str, str, str, str]] = set()
+    for relationship in relationships:
+        if relationship.get("relationship_type") != "one_to_many":
+            continue
+        if relationship.get("confidence_level") != "high":
+            continue
+        parent_table = relationship.get("parent_table")
+        child_table = relationship.get("child_table")
+        parent_columns = relationship.get("parent_columns")
+        child_columns = relationship.get("child_columns")
+        if not isinstance(parent_table, str) or not isinstance(child_table, str):
+            continue
+        if parent_table == child_table:
+            continue
+        if not isinstance(parent_columns, list) or not isinstance(child_columns, list):
+            continue
+        if len(parent_columns) != 1 or len(child_columns) != 1:
+            continue
+        identity = (parent_table, str(parent_columns[0]), child_table, str(child_columns[0]))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        grouped.setdefault(child_table, []).append(relationship)
+
+    detected: list[dict[str, Any]] = []
+    for child_table in sorted(grouped):
+        candidates = sorted(
+            grouped[child_table],
+            key=lambda relationship: (
+                str(relationship["child_columns"][0]),
+                str(relationship["parent_table"]),
+                str(relationship["parent_columns"][0]),
+            ),
+        )
+        parent_tables = {str(relationship["parent_table"]) for relationship in candidates}
+        if len(candidates) != 2 or len(parent_tables) != 2:
+            continue
+        foreign_key_columns = [str(relationship["child_columns"][0]) for relationship in candidates]
+        if len(set(foreign_key_columns)) != 2:
+            continue
+        table_columns = columns_by_table.get(child_table, set())
+        non_fk_columns = table_columns - set(foreign_key_columns)
+        if len(non_fk_columns) > 2:
+            continue
+        detected.append(
+            {
+                "table": child_table,
+                "is_associative_table": True,
+                "foreign_key_columns": foreign_key_columns,
+                "parent_tables": sorted(parent_tables),
+                "relationship_group": "many_to_many",
+            }
+        )
+    return detected
+
+
 def infer_relationships(
     tables: Mapping[str, pd.DataFrame],
     profiles: Any,
@@ -1935,6 +2091,7 @@ def infer_relationships(
     bridge_measurement_cache: dict[tuple[str, int], _ValueMeasurement] = {}
 
     relationships: list[dict[str, Any]] = []
+    review_candidates: list[dict[str, Any]] = []
     for left, right, name_score, type_score in candidates:
         relationship = _evaluate_pair(
             left,
@@ -1955,6 +2112,8 @@ def infer_relationships(
             # are valid detections but not strong enough for the main output.
             if relationship["confidence_level"] != "low":
                 relationships.append(relationship)
+            elif relationship_config.enable_review_candidates:
+                review_candidates.append(relationship)
     relationships.sort(
         key=lambda relationship: (
             relationship["parent_table"],
@@ -1963,10 +2122,30 @@ def infer_relationships(
             tuple(str(column) for column in relationship["child_columns"]),
         )
     )
+    if relationship_config.enable_review_candidates:
+        review_candidates.sort(
+            key=lambda relationship: (
+                relationship["parent_table"],
+                tuple(str(column) for column in relationship["parent_columns"]),
+                relationship["child_table"],
+                tuple(str(column) for column in relationship["child_columns"]),
+            )
+        )
     result: dict[str, Any] = {
         "relationship_count": len(relationships),
         "relationships": relationships,
     }
+    if relationship_config.enable_review_candidates:
+        result.update(
+            review_candidate_count=len(review_candidates),
+            review_candidates=review_candidates,
+        )
+    if relationship_config.enable_associative_table_detection:
+        associative_tables = _detect_associative_tables(relationships, inventory)
+        result.update(
+            associative_table_count=len(associative_tables),
+            associative_tables=associative_tables,
+        )
     if relationship_config.enable_composite_relationships:
         composite_relationships = _infer_composite_relationships(inventory, tables, relationship_config)
         result.update(
