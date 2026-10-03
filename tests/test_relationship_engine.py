@@ -1245,3 +1245,120 @@ def test_candidate_gate_allows_maximum_score_boundary() -> None:
 
     assert upper_bound == config.minimum_score
     assert any(candidate[0:2] == (left, right) for candidate in candidates)
+
+
+def test_sentinel_child_fk_is_excluded_from_coverage_and_audited() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5, 0, 0, 0]}),
+    }
+    original = {name: frame.copy(deep=True) for name, frame in tables.items()}
+
+    result = _infer(tables)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert measurement["child_soft_nulls"] == {
+        "detected": True,
+        "values": [0],
+        "count": 3,
+        "share": 0.375,
+        "excluded_from_measurement": True,
+    }
+    assert measurement["child_non_null_count"] == 8
+    assert measurement["child_effective_non_null_count"] == 5
+    assert measurement["child_coverage"] == 1.0
+    assert measurement["parent_coverage"] == 1.0
+    json.dumps(result)
+    for name, dataframe in tables.items():
+        pd.testing.assert_frame_equal(dataframe, original[name])
+
+
+def test_normal_zero_and_quantity_zero_are_not_automatically_sentinels() -> None:
+    identifier_tables = {
+        "parent": pd.DataFrame({"parent_id": [0, 1, 2, 3, 4]}),
+        "child": pd.DataFrame({"parent_id": [0, 1, 2, 3, 4]}),
+    }
+    identifier_result = _infer(identifier_tables)
+    assert identifier_result["relationships"][0]["measurement"]["parent_soft_nulls"]["detected"] is False
+    assert identifier_result["relationships"][0]["measurement"]["child_soft_nulls"]["detected"] is False
+
+    quantity_tables = {
+        "first": pd.DataFrame({"quantity": [0, 1, 2, 3, 4]}),
+        "second": pd.DataFrame({"quantity": [0, 1, 2, 3, 4]}),
+    }
+    quantity_result = _infer(quantity_tables)
+    assert quantity_result["relationships"][0]["measurement"]["parent_soft_nulls"]["detected"] is False
+
+
+def test_text_placeholder_in_identifier_column_is_soft_null() -> None:
+    tables = {
+        "customers": pd.DataFrame({"customer_code": ["C001", "C002", "C003", "C004", "C005"]}),
+        "orders": pd.DataFrame({"customer_code": ["C001", "C002", "N/A", "N/A", "C003", "N/A"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("customers", "customer_code"): "text", ("orders", "customer_code"): "text"},
+        RelationshipConfig(enable_identifier_like_text_relationships=True),
+    )
+    measurement = result["relationships"][0]["measurement"]
+
+    assert measurement["child_soft_nulls"]["values"] == ["n/a"]
+    assert measurement["child_soft_nulls"]["count"] == 3
+    assert measurement["child_coverage"] == 1.0
+
+
+def test_unknown_categorical_value_is_not_a_sentinel_without_key_evidence() -> None:
+    tables = {
+        "first": pd.DataFrame({"status": ["A", "B", "UNKNOWN", "UNKNOWN", "UNKNOWN"]}),
+        "second": pd.DataFrame({"category": ["A", "B", "UNKNOWN", "UNKNOWN", "UNKNOWN"]}),
+    }
+    result = _infer(tables)
+
+    assert result == {"relationship_count": 0, "relationships": []}
+
+
+def test_multiple_sentinels_are_deterministic() -> None:
+    tables = {
+        "parent": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"parent_id": [1, 2, 3, 4, 5, 0, 0, -1, -1]}),
+    }
+    first = _infer(tables)
+    second = _infer(tables)
+    soft_nulls = first["relationships"][0]["measurement"]["child_soft_nulls"]
+
+    assert first == second
+    assert soft_nulls["values"] == [-1, 0]
+    assert soft_nulls["count"] == 4
+
+
+def test_approximate_measurement_excludes_sentinels_with_bounded_sampling() -> None:
+    parent_ids = list(range(1, 5001))
+    tables = {
+        "parent": pd.DataFrame({"parent_id": parent_ids}),
+        "child": pd.DataFrame({"parent_id": parent_ids + [0] * 2000}),
+    }
+    config = RelationshipConfig(maximum_exact_distinct_values=10, target_sample_distinct_values=200)
+    result = _infer(tables, config)
+    relationship = result["relationships"][0]
+    measurement = relationship["measurement"]
+
+    assert measurement["measurement_mode"] == "approximate"
+    assert measurement["child_soft_nulls"]["values"] == [0]
+    assert measurement["child_soft_nulls"]["count"] == 2000
+    assert measurement["sampled_child_count"] <= config.target_sample_distinct_values
+    json.dumps(result)
+
+
+def test_numeric_text_bridge_does_not_match_text_placeholder() -> None:
+    tables = {
+        "parent": pd.DataFrame({"customer_id": [1, 2, 3, 4, 5]}),
+        "child": pd.DataFrame({"customer_id": ["1", "2", "3", "4", "N/A", "N/A", "N/A"]}),
+    }
+    result = _infer_with_logical_type_overrides(
+        tables,
+        {("child", "customer_id"): "text"},
+        RelationshipConfig(enable_numeric_text_bridging=True),
+    )
+
+    assert result == {"relationship_count": 0, "relationships": []}

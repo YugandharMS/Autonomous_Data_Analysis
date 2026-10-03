@@ -53,6 +53,8 @@ class RelationshipConfig:
     enable_self_referential_relationships: bool = False
     enable_identifier_like_text_relationships: bool = False
     enable_numeric_text_bridging: bool = False
+    enable_sentinel_detection: bool = True
+    sentinel_frequency_share_threshold: float = 0.25
 
     def __post_init__(self) -> None:
         if not isinstance(self.enable_composite_relationships, bool):
@@ -63,6 +65,8 @@ class RelationshipConfig:
             raise ValueError("enable_identifier_like_text_relationships must be a boolean")
         if not isinstance(self.enable_numeric_text_bridging, bool):
             raise ValueError("enable_numeric_text_bridging must be a boolean")
+        if not isinstance(self.enable_sentinel_detection, bool):
+            raise ValueError("enable_sentinel_detection must be a boolean")
         if not 0 <= self.minimum_score <= 1:
             raise ValueError("minimum_score must be between 0 and 1")
         if not 0 <= self.medium_confidence <= self.high_confidence <= 1:
@@ -77,6 +81,8 @@ class RelationshipConfig:
             raise ValueError("minimum_parent_uniqueness must be between 0 and 1")
         if not 0 <= self.minimum_name_similarity <= 1:
             raise ValueError("minimum_name_similarity must be between 0 and 1")
+        if not 0 < self.sentinel_frequency_share_threshold <= 1:
+            raise ValueError("sentinel_frequency_share_threshold must be between 0 and 1")
         if not 0 <= self.minimum_reportable_score <= 1:
             raise ValueError("minimum_reportable_score must be between 0 and 1")
         required = {
@@ -164,6 +170,10 @@ class _ValueMeasurement:
     sample_size: int
     sampling_fraction: float
     distinct_count_estimate: bool = False
+    soft_null_values: tuple[Any, ...] = ()
+    soft_null_count: int = 0
+    soft_null_share: float = 0.0
+    soft_null_detection_applied: bool = False
 
 
 _IDENTIFIER_WORDS = {"id", "identifier", "key", "code"}
@@ -192,6 +202,7 @@ _HIERARCHICAL_REFERENCE_WORDS = {
 }
 _TEXT_TYPES = {"text"}
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?\d+$")
+_TEXT_SENTINEL_VALUES = {"", "n/a", "na", "none", "unknown"}
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$")
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
@@ -476,6 +487,53 @@ def _numeric_text_bridge_key(value: Any) -> tuple[str, int] | None:
     return None
 
 
+def _sentinel_candidate_key(value: Any, column: _ColumnCandidate) -> Any | None:
+    """Return a known sentinel label only for identifier-like columns."""
+    if not _has_identifier_name(column) or value is None or value is pd.NA:
+        return None
+    if column.logical_type == "numeric":
+        if isinstance(value, (bool, np.bool_)):
+            return None
+        if isinstance(value, (np.integer, int)):
+            numeric_value = int(value)
+        elif isinstance(value, (np.floating, float)) and math.isfinite(float(value)) and float(value).is_integer():
+            numeric_value = int(value)
+        else:
+            return None
+        return numeric_value if numeric_value in {0, -1, 9999} else None
+    if column.logical_type in _TEXT_TYPES:
+        normalized = str(value).strip().casefold()
+        if normalized in _TEXT_SENTINEL_VALUES:
+            return normalized
+    return None
+
+
+def _sentinel_detection(
+    column: _ColumnCandidate,
+    sentinel_counts: Mapping[Any, int],
+    non_sentinel_distinct_count: int,
+    non_sentinel_count: int,
+    raw_non_null_count: int,
+    config: RelationshipConfig,
+) -> tuple[tuple[Any, ...], int, float]:
+    if not config.enable_sentinel_detection or raw_non_null_count == 0:
+        return (), 0, 0.0
+    candidate_count = sum(sentinel_counts.values())
+    share = candidate_count / raw_non_null_count
+    remaining_uniqueness = (
+        non_sentinel_distinct_count / non_sentinel_count if non_sentinel_count else 0.0
+    )
+    if (
+        candidate_count == 0
+        or share < config.sentinel_frequency_share_threshold
+        or non_sentinel_distinct_count < 2
+        or remaining_uniqueness < 0.5
+    ):
+        return (), 0, 0.0
+    values = tuple(sorted(sentinel_counts, key=lambda value: (type(value).__name__, str(value))))
+    return values, candidate_count, share
+
+
 def _stable_hash(key: Any) -> int:
     """Return a deterministic, process-stable 128-bit hash of a comparison key.
 
@@ -524,9 +582,11 @@ def _wilson_lower_bound(successes: int, trials: int, z: float = _WILSON_Z_95) ->
 
 
 def _build_exact_measurement(
+    column: _ColumnCandidate,
     series: pd.Series,
     target_sample_distinct_values: int,
     needs_hashed_values: bool,
+    config: RelationshipConfig,
 ) -> _ValueMeasurement:
     """Fully scan a column and collect its exact distinct comparison keys.
 
@@ -538,12 +598,29 @@ def _build_exact_measurement(
     """
     values: set[Any] = set()
     non_null_count = 0
+    sentinel_counts: dict[Any, int] = {}
+    sentinel_comparison_keys: dict[Any, Any] = {}
     for value in series:
         key = _comparison_key(value)
         if key is None:
             continue
         non_null_count += 1
-        values.add(key)
+        sentinel_key = _sentinel_candidate_key(value, column)
+        if sentinel_key is None:
+            values.add(key)
+        else:
+            sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
+            sentinel_comparison_keys[sentinel_key] = key
+    soft_null_values, soft_null_count, soft_null_share = _sentinel_detection(
+        column,
+        sentinel_counts,
+        len(values),
+        non_null_count - sum(sentinel_counts.values()),
+        non_null_count,
+        config,
+    )
+    if not soft_null_values:
+        values.update(sentinel_comparison_keys.values())
     exact_values = frozenset(values)
     if needs_hashed_values:
         hashed_values = _bounded_hash_selection(exact_values, target_sample_distinct_values)
@@ -557,13 +634,19 @@ def _build_exact_measurement(
         hashed_values=hashed_values,
         sample_size=len(exact_values),
         sampling_fraction=1.0,
+        soft_null_values=soft_null_values,
+        soft_null_count=soft_null_count,
+        soft_null_share=soft_null_share,
+        soft_null_detection_applied=bool(soft_null_values),
     )
 
 
 def _build_approximate_measurement(
+    column: _ColumnCandidate,
     series: pd.Series,
     profiled_distinct_count: int,
     target_sample_distinct_values: int,
+    config: RelationshipConfig,
 ) -> _ValueMeasurement:
     """Scan a very large column once and keep only a bounded hash sample.
 
@@ -574,39 +657,80 @@ def _build_approximate_measurement(
     """
     hashed: list[tuple[int, int]] = []
     non_null_count = 0
+    sentinel_counts: dict[Any, int] = {}
+    sentinel_comparison_keys: dict[Any, Any] = {}
     for value in series:
         key = _comparison_key(value)
         if key is None:
             continue
         non_null_count += 1
-        hashed_key = _stable_hash(key)
-        _push_bounded_hash(hashed, hashed_key, target_sample_distinct_values)
+        sentinel_key = _sentinel_candidate_key(value, column)
+        if sentinel_key is None:
+            _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
+        else:
+            sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
+            sentinel_comparison_keys[sentinel_key] = key
+    soft_null_values, soft_null_count, soft_null_share = _sentinel_detection(
+        column,
+        sentinel_counts,
+        max(profiled_distinct_count - len(sentinel_counts), 0),
+        non_null_count - sum(sentinel_counts.values()),
+        non_null_count,
+        config,
+    )
+    if not soft_null_values:
+        for key in sentinel_comparison_keys.values():
+            _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
     hashed_values = frozenset(value for _, value in hashed)
-    sampling_fraction = min(1.0, target_sample_distinct_values / max(profiled_distinct_count, 1))
+    effective_distinct_count = max(profiled_distinct_count - len(soft_null_values), 0)
+    sampling_fraction = min(1.0, target_sample_distinct_values / max(effective_distinct_count, 1))
     return _ValueMeasurement(
         mode="approximate",
-        distinct_count=profiled_distinct_count,
+        distinct_count=effective_distinct_count,
         non_null_count=non_null_count,
         exact_values=None,
         hashed_values=hashed_values,
         sample_size=len(hashed_values),
         sampling_fraction=sampling_fraction,
+        soft_null_values=soft_null_values,
+        soft_null_count=soft_null_count,
+        soft_null_share=soft_null_share,
+        soft_null_detection_applied=bool(soft_null_values),
     )
 
 
 def _build_exact_bridge_measurement(
+    column: _ColumnCandidate,
     series: pd.Series,
     target_sample_distinct_values: int,
     needs_hashed_values: bool,
+    config: RelationshipConfig,
 ) -> _ValueMeasurement:
     values: set[Any] = set()
     non_null_count = 0
+    sentinel_counts: dict[Any, int] = {}
+    sentinel_keys: dict[Any, Any] = {}
     for value in series:
         key = _numeric_text_bridge_key(value)
         if key is None:
             continue
         non_null_count += 1
-        values.add(key)
+        sentinel_key = _sentinel_candidate_key(value, column)
+        if sentinel_key is None:
+            values.add(key)
+        else:
+            sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
+            sentinel_keys[sentinel_key] = key
+    soft_null_values, soft_null_count, soft_null_share = _sentinel_detection(
+        column,
+        sentinel_counts,
+        len(values),
+        non_null_count - sum(sentinel_counts.values()),
+        non_null_count,
+        config,
+    )
+    if not soft_null_values:
+        values.update(sentinel_keys.values())
     exact_values = frozenset(values)
     return _ValueMeasurement(
         mode="exact",
@@ -620,32 +744,61 @@ def _build_exact_bridge_measurement(
         ),
         sample_size=len(exact_values),
         sampling_fraction=1.0,
+        soft_null_values=soft_null_values,
+        soft_null_count=soft_null_count,
+        soft_null_share=soft_null_share,
+        soft_null_detection_applied=bool(soft_null_values),
     )
 
 
 def _build_approximate_bridge_measurement(
+    column: _ColumnCandidate,
     series: pd.Series,
     profiled_distinct_count: int,
     target_sample_distinct_values: int,
+    config: RelationshipConfig,
 ) -> _ValueMeasurement:
     hashed: list[tuple[int, int]] = []
     non_null_count = 0
+    sentinel_counts: dict[Any, int] = {}
+    sentinel_keys: dict[Any, Any] = {}
     for value in series:
         key = _numeric_text_bridge_key(value)
         if key is None:
             continue
         non_null_count += 1
-        _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
+        sentinel_key = _sentinel_candidate_key(value, column)
+        if sentinel_key is None:
+            _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
+        else:
+            sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
+            sentinel_keys[sentinel_key] = key
+    soft_null_values, soft_null_count, soft_null_share = _sentinel_detection(
+        column,
+        sentinel_counts,
+        max(profiled_distinct_count - len(sentinel_counts), 0),
+        non_null_count - sum(sentinel_counts.values()),
+        non_null_count,
+        config,
+    )
+    if not soft_null_values:
+        for key in sentinel_keys.values():
+            _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
     hashed_values = frozenset(value for _, value in hashed)
-    sampling_fraction = min(1.0, target_sample_distinct_values / max(profiled_distinct_count, 1))
+    effective_distinct_count = max(profiled_distinct_count - len(soft_null_values), 0)
+    sampling_fraction = min(1.0, target_sample_distinct_values / max(effective_distinct_count, 1))
     return _ValueMeasurement(
         mode="approximate",
-        distinct_count=profiled_distinct_count,
+        distinct_count=effective_distinct_count,
         non_null_count=non_null_count,
         exact_values=None,
         hashed_values=hashed_values,
         sample_size=len(hashed_values),
         sampling_fraction=sampling_fraction,
+        soft_null_values=soft_null_values,
+        soft_null_count=soft_null_count,
+        soft_null_share=soft_null_share,
+        soft_null_detection_applied=bool(soft_null_values),
     )
 
 
@@ -764,15 +917,19 @@ def _prebuild_approximate_cache(
         series = tables[column.table_name].iloc[:, column.position]
         if column.unique_count > config.maximum_exact_distinct_values:
             measurement = _build_approximate_measurement(
+                column,
                 series,
                 column.unique_count,
                 config.target_sample_distinct_values,
+                config,
             )
         else:
             measurement = _build_exact_measurement(
+                column,
                 series,
                 config.target_sample_distinct_values,
                 True,
+                config,
             )
         cache[(column.table_name, column.position)] = measurement
 
@@ -1058,15 +1215,19 @@ def _get_or_build_measurement(
     series = tables[column.table_name].iloc[:, column.position]
     if column.unique_count > config.maximum_exact_distinct_values:
         measurement = _build_approximate_measurement(
+            column,
             series,
             column.unique_count,
             target_sample_distinct_values,
+            config,
         )
     else:
         measurement = _build_exact_measurement(
+            column,
             series,
             target_sample_distinct_values,
             needs_hashed_values,
+            config,
         )
     cache[cache_key] = measurement
     return measurement
@@ -1086,15 +1247,19 @@ def _get_or_build_bridge_measurement(
     series = tables[column.table_name].iloc[:, column.position]
     if column.unique_count > config.maximum_exact_distinct_values:
         measurement = _build_approximate_bridge_measurement(
+            column,
             series,
             column.unique_count,
             config.target_sample_distinct_values,
+            config,
         )
     else:
         measurement = _build_exact_bridge_measurement(
+            column,
             series,
             config.target_sample_distinct_values,
             needs_hashed_values,
+            config,
         )
     cache[cache_key] = measurement
     return measurement
@@ -1323,6 +1488,16 @@ def _coverage(overlap_count: int, distinct_count: int) -> float:
     return overlap_count / distinct_count if distinct_count else 0.0
 
 
+def _soft_null_audit(measurement: _ValueMeasurement) -> dict[str, Any]:
+    return {
+        "detected": measurement.soft_null_detection_applied,
+        "values": list(measurement.soft_null_values),
+        "count": measurement.soft_null_count,
+        "share": measurement.soft_null_share,
+        "excluded_from_measurement": measurement.soft_null_detection_applied,
+    }
+
+
 def _confidence_level(score: float, config: RelationshipConfig) -> str:
     if score >= config.high_confidence:
         return "high"
@@ -1353,7 +1528,7 @@ def _measurement(
         overlap_count = len(parent_exact_values & child_exact_values)
         parent_distinct_count = parent_values.distinct_count
         child_distinct_count = child_values.distinct_count
-        return {
+        result = {
             "overlap_count": overlap_count,
             "parent_distinct_count": parent_distinct_count,
             "child_distinct_count": child_distinct_count,
@@ -1365,6 +1540,13 @@ def _measurement(
             "parent_non_null_count": parent_values.non_null_count,
             "minimum_overlap_count": config.minimum_overlap_count,
         }
+        result.update(
+            parent_effective_non_null_count=parent_values.non_null_count - parent_values.soft_null_count,
+            child_effective_non_null_count=child_values.non_null_count - child_values.soft_null_count,
+            parent_soft_nulls=_soft_null_audit(parent_values),
+            child_soft_nulls=_soft_null_audit(child_values),
+        )
+        return result
 
     # Approximate path: at least one side exceeded maximum_exact_distinct_values.
     # Both sides are compared using the common deterministic hash sample so
@@ -1390,7 +1572,7 @@ def _measurement(
     child_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_child_count)
     parent_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_parent_count)
 
-    return {
+    result = {
         "overlap_count": sampled_overlap,
         "parent_distinct_count": parent_values.distinct_count,
         "child_distinct_count": child_values.distinct_count,
@@ -1411,6 +1593,13 @@ def _measurement(
         "child_coverage_estimate": child_coverage_estimate,
         "parent_coverage_estimate": parent_coverage_estimate,
     }
+    result.update(
+        parent_effective_non_null_count=parent_values.non_null_count - parent_values.soft_null_count,
+        child_effective_non_null_count=child_values.non_null_count - child_values.soft_null_count,
+        parent_soft_nulls=_soft_null_audit(parent_values),
+        child_soft_nulls=_soft_null_audit(child_values),
+    )
+    return result
 
 
 def _relationship_type(parent: _ColumnCandidate, child: _ColumnCandidate) -> str:
