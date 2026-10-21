@@ -1,0 +1,349 @@
+{
+  "agent": {
+    "agent_name": "ProfilingAgent",
+    "agent_version": "0.1.0"
+  },
+  "cross_table_findings": [],
+  "dataset": {
+    "relationship_count": 1,
+    "table_count": 2,
+    "total_columns": 5,
+    "total_rows": 11
+  },
+  "input": {
+    "failed_sources": [],
+    "source_count": 2,
+    "sources": [
+      {
+        "extension": ".csv",
+        "file_size_bytes": null,
+        "filename": "customers.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      },
+      {
+        "extension": ".csv",
+        "file_size_bytes": null,
+        "filename": "orders.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      }
+    ]
+  },
+  "llm_interpretation": null,
+  "preprocessing": null,
+  "provenance": {
+    "created_at": "2026-10-21T16:47:35Z",
+    "tool_versions": {
+      "artifact_writer": "0.1.0",
+      "pandas": "3.0.5",
+      "report_builder": "0.1.0"
+    }
+  },
+  "relationships": [
+    {
+      "child_columns": [
+        "orders::column::1"
+      ],
+      "child_table": "orders",
+      "confidence": 1.0,
+      "confidence_level": "high",
+      "evidence": {
+        "child_identifier_evidence": {
+          "has_repeated_values": true,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": false,
+          "uniqueness_ratio": 0.8333333333333334
+        },
+        "child_uniqueness": 0.8333333333333334,
+        "name_similarity": 1.0,
+        "numeric_text_bridge": false,
+        "parent_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "parent_uniqueness": 1.0,
+        "score_components": {
+          "child_cardinality": 1.0,
+          "child_coverage": 1.0,
+          "name_similarity": 1.0,
+          "parent_coverage": 1.0,
+          "parent_uniqueness": 1.0,
+          "type_compatibility": 1.0
+        },
+        "type_compatibility": 1.0
+      },
+      "measurement": {
+        "child_coverage": 1.0,
+        "child_distinct_count": 5,
+        "child_effective_non_null_count": 6,
+        "child_non_null_count": 6,
+        "child_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        },
+        "measurement_mode": "exact",
+        "measurement_note": "exact distinct-value comparison",
+        "minimum_overlap_count": 2,
+        "overlap_count": 5,
+        "parent_coverage": 1.0,
+        "parent_distinct_count": 5,
+        "parent_effective_non_null_count": 5,
+        "parent_non_null_count": 5,
+        "parent_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        }
+      },
+      "parent_columns": [
+        "customers::column::0"
+      ],
+      "parent_table": "customers",
+      "relationship_type": "one_to_many"
+    }
+  ],
+  "run_id": "run_37ceb10c39e7425e98c4df5bb4b0d44e",
+  "schema_version": "1.0",
+  "tables": [
+    {
+      "candidate_keys": null,
+      "column_count": 2,
+      "columns": [
+        {
+          "categorical": null,
+          "column_id": "customers::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 5,
+            "finite_count": 5,
+            "infinite_count": 0,
+            "maximum": 105.0,
+            "mean": 103.0,
+            "median": 103.0,
+            "minimum": 101.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 102.0,
+              "0.5": 103.0,
+              "0.75": 104.0
+            },
+            "standard_deviation": 1.5811388300841898,
+            "variance": 2.5
+          },
+          "physical_type": "int64",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numeric",
+          "source_name": "customer_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 5,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 5,
+            "count": 5,
+            "distinct_non_null_count": 5,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 20.0,
+                "value": "Arjun"
+              },
+              {
+                "count": 1,
+                "percentage": 20.0,
+                "value": "Asha"
+              },
+              {
+                "count": 1,
+                "percentage": 20.0,
+                "value": "Meera"
+              },
+              {
+                "count": 1,
+                "percentage": 20.0,
+                "value": "Neha"
+              },
+              {
+                "count": 1,
+                "percentage": 20.0,
+                "value": "Rohan"
+              }
+            ],
+            "unique_count": 5
+          },
+          "column_id": "customers::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "name",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 5,
+            "uniqueness_ratio": 1.0
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [],
+      "row_count": 5,
+      "source_name": "customers",
+      "table_id": "customers"
+    },
+    {
+      "candidate_keys": null,
+      "column_count": 3,
+      "columns": [
+        {
+          "categorical": null,
+          "column_id": "orders::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 6,
+            "finite_count": 6,
+            "infinite_count": 0,
+            "maximum": 6.0,
+            "mean": 3.5,
+            "median": 3.5,
+            "minimum": 1.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 2.25,
+              "0.5": 3.5,
+              "0.75": 4.75
+            },
+            "standard_deviation": 1.8708286933869707,
+            "variance": 3.5
+          },
+          "physical_type": "int64",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numeric",
+          "source_name": "order_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 6,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "orders::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 6,
+            "finite_count": 6,
+            "infinite_count": 0,
+            "maximum": 105.0,
+            "mean": 102.66666666666667,
+            "median": 102.5,
+            "minimum": 101.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 101.25,
+              "0.5": 102.5,
+              "0.75": 103.75
+            },
+            "standard_deviation": 1.632993161855452,
+            "variance": 2.666666666666667
+          },
+          "physical_type": "int64",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numeric",
+          "source_name": "customer_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 1,
+            "unique_count": 5,
+            "uniqueness_ratio": 0.8333333333333334
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "orders::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 6,
+            "finite_count": 6,
+            "infinite_count": 0,
+            "maximum": 20.0,
+            "mean": 11.166666666666666,
+            "median": 10.0,
+            "minimum": 7.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 8.375,
+              "0.5": 10.0,
+              "0.75": 11.625
+            },
+            "standard_deviation": 4.676180777800049,
+            "variance": 21.866666666666667
+          },
+          "physical_type": "float64",
+          "position": 2,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numeric",
+          "source_name": "amount",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 6,
+            "uniqueness_ratio": 1.0
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [],
+      "row_count": 6,
+      "source_name": "orders",
+      "table_id": "orders"
+    }
+  ]
+}
