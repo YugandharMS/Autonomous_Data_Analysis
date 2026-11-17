@@ -11,7 +11,15 @@ import pandas as pd
 SUPPORTED_EXTENSIONS = {".csv", ".xls", ".xlsx", ".xlsm"}
 
 
-def _source_metadata(path: Path) -> dict[str, str]:
+def _file_size_bytes(path: Path) -> int | None:
+	"""Return a source's physical size without making ingestion fail."""
+	try:
+		return path.stat().st_size
+	except OSError:
+		return None
+
+
+def _source_metadata(path: Path) -> dict[str, Any]:
 	extension = path.suffix.lower()
 	return {
 		"source": str(path),
@@ -19,10 +27,11 @@ def _source_metadata(path: Path) -> dict[str, str]:
 		"filename": path.name,
 		"extension": extension,
 		"format": "csv" if extension == ".csv" else "excel",
+		"file_size_bytes": _file_size_bytes(path),
 	}
 
 
-def discover_sources(input_path: str | Path) -> list[dict[str, str]]:
+def discover_sources(input_path: str | Path) -> list[dict[str, Any]]:
 	"""Discover supported files directly inside a file or directory.
 
 	Directory traversal is intentionally non-recursive. Returned paths are
@@ -91,6 +100,8 @@ def load_source(source: Mapping[str, Any] | str | Path) -> dict[str, Any]:
 	"""Load a discovered source into a uniform ``source`` plus ``tables`` record."""
 	metadata = dict(source) if isinstance(source, Mapping) else _source_metadata(Path(source))
 	path = Path(metadata.get("path", metadata.get("source", "")))
+	if "file_size_bytes" not in metadata:
+		metadata["file_size_bytes"] = _file_size_bytes(path)
 	extension = metadata.get("extension", path.suffix.lower()).lower()
 	if extension not in SUPPORTED_EXTENSIONS:
 		raise ValueError(f"Unsupported file extension: {extension or '<none>'}")
@@ -102,4 +113,3 @@ def load_source(source: Mapping[str, Any] | str | Path) -> dict[str, Any]:
 		loaded = load_excel(path)
 		tables = loaded if isinstance(loaded, dict) else {path.stem: loaded}
 	return {"source": metadata, "tables": tables}
-

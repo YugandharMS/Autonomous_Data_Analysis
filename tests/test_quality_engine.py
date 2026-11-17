@@ -33,7 +33,7 @@ def findings(result, finding_id):
 
 
 @pytest.mark.parametrize(("rate", "expected"), [
-    (0.05, "info"), (0.20, "warning"), (0.50, "error"),
+    (0.01, "info"), (0.05, "warning"), (0.20, "error"),
 ])
 def test_missingness_threshold_boundaries(rate, expected):
     result = evaluate(profile(columns=[{
@@ -132,6 +132,47 @@ def test_configuration_validation():
         QualityConfig(missing_info_threshold=2)
     with pytest.raises(ValueError, match="non-decreasing"):
         QualityConfig(missing_info_threshold=0.8, missing_warning_threshold=0.2)
+
+
+@pytest.mark.parametrize(("rate", "expected"), [
+    (0.0, None), (0.01, "info"), (0.04, "info"),
+    (0.05, "warning"), (0.19, "warning"), (0.20, "error"), (0.25, "error"),
+])
+def test_explicit_missingness_policy_boundaries(rate, expected):
+    result = evaluate(profile(columns=[{
+        "name": "value", "position": 0, "missing_count": int(rate * 100),
+        "logical_type": "categorical", "constant": False, "unique_count": 10,
+        "statistics": {},
+    }]), [])
+    missing_findings = findings(result, "missing_rate_high")
+    assert (missing_findings[0]["severity"] if missing_findings else None) == expected
+
+
+def test_missingness_can_be_disabled_without_removing_profiled_statistics():
+    profiles = profile(columns=[{
+        "name": "value", "position": 0, "missing_count": 20,
+        "logical_type": "categorical", "constant": False, "unique_count": 10,
+        "statistics": {},
+    }])
+    result = evaluate(profiles, [], QualityConfig(missingness_enabled=False))
+
+    assert not findings(result, "missing_rate_high")
+    assert profiles["tables"][0]["columns"][0]["missing_count"] == 20
+
+
+def test_custom_missingness_thresholds_override_defaults():
+    config = QualityConfig(
+        missing_info_threshold=0.10,
+        missing_warning_threshold=0.20,
+        missing_error_threshold=0.30,
+    )
+    result = evaluate(profile(columns=[{
+        "name": "value", "position": 0, "missing_count": 15,
+        "logical_type": "categorical", "constant": False, "unique_count": 10,
+        "statistics": {},
+    }]), [], config)
+
+    assert findings(result, "missing_rate_high")[0]["severity"] == "info"
 
 
 def test_actual_profiler_output():

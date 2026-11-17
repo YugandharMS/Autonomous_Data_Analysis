@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from tools.data_loader import discover_sources, load_source
 from tools.profiler import profile_tables
+from tools.relationship_engine import infer_relationships
 
 
 EXPECTED_SOURCE_FILENAMES = {
@@ -25,12 +27,101 @@ EXPECTED_SOURCE_FILENAMES = {
 }
 
 
+def test_semantic_classification_preserves_physical_dtype_and_is_conservative() -> None:
+    dataframe = pd.DataFrame({
+        "customer_id": ["C001", "C002", "C003", "C004"],
+        "score_id": [101, 102, 103, 104],
+        "customer_zip_code_prefix": [1010, 2020, 3030, 4040],
+        "price": [10.5, 11.0, 12.5, 13.0],
+        "quantity": [1, 2, 1, 3],
+        "high_cardinality_measure": [1.1, 2.2, 3.3, 4.4],
+        "ambiguous": [10, 20, 10, 20],
+    })
+
+    columns = {
+        column["name"]: column
+        for column in profile_tables({"orders": dataframe})["tables"][0]["columns"]
+    }
+
+    assert columns["customer_id"]["semantic_type"] == "identifier"
+    assert columns["score_id"]["semantic_type"] == "numerical_measure"
+    assert columns["customer_zip_code_prefix"]["semantic_type"] == "code"
+    assert columns["price"]["semantic_type"] == "numerical_measure"
+    assert columns["quantity"]["semantic_type"] == "numerical_measure"
+    assert columns["high_cardinality_measure"]["semantic_type"] == "numerical_measure"
+    assert columns["ambiguous"]["semantic_type"] == "numerical_measure"
+    assert columns["customer_id"]["dtype"] == str(dataframe["customer_id"].dtype)
+    assert columns["price"]["dtype"] == "float64"
+    assert columns["quantity"]["dtype"] == "int64"
+
+
+def test_identifier_semantics_do_not_change_relationship_detection() -> None:
+    customers = pd.DataFrame({
+        "customer_id": ["C001", "C002", "C003", "C004", "C005"],
+    })
+    orders = pd.DataFrame({
+        "customer_id": ["C001", "C001", "C002", "C003", "C004", "C005"],
+    })
+    profiles = profile_tables({"customers": customers, "orders": orders})
+
+    assert profiles["tables"][0]["columns"][0]["semantic_type"] == "identifier"
+    assert profiles["tables"][1]["columns"][0]["semantic_type"] == "identifier"
+    relationships = infer_relationships(
+        {"customers": customers, "orders": orders},
+        profiles,
+    )
+    assert any(
+        relationship["parent_table"] == "customers"
+        and relationship["child_table"] == "orders"
+        for relationship in relationships["relationships"]
+    )
+
+
+def test_csv_source_metadata_contains_physical_file_size(tmp_path: Path) -> None:
+    source_path = tmp_path / "records.csv"
+    source_path.write_bytes(b"id,value\n1,a\n")
+
+    discovered = discover_sources(source_path)
+    loaded = load_source(discovered[0])
+
+    assert discovered[0]["file_size_bytes"] == source_path.stat().st_size
+    assert loaded["source"]["file_size_bytes"] == source_path.stat().st_size
+
+
+def test_excel_source_metadata_uses_one_workbook_size_for_multiple_sheets(tmp_path: Path) -> None:
+    pytest.importorskip(
+        "openpyxl",
+        reason="Excel workbook test requires the optional openpyxl engine",
+    )
+    source_path = tmp_path / "records.xlsx"
+    with pd.ExcelWriter(source_path) as writer:
+        pd.DataFrame({"id": [1]}).to_excel(writer, sheet_name="first", index=False)
+        pd.DataFrame({"id": [2]}).to_excel(writer, sheet_name="second", index=False)
+
+    discovered = discover_sources(source_path)
+    loaded = load_source(discovered[0])
+
+    assert len(discovered) == 1
+    assert loaded["source"]["file_size_bytes"] == source_path.stat().st_size
+    assert set(loaded["tables"]) == {"first", "second"}
+
+
+def test_file_size_lookup_failure_is_non_fatal(monkeypatch, tmp_path: Path) -> None:
+    source_path = tmp_path / "records.csv"
+    source_path.write_text("id\n1\n", encoding="utf-8")
+
+    monkeypatch.setattr("tools.data_loader._file_size_bytes", lambda path: None)
+    metadata = discover_sources(source_path)[0]
+
+    assert metadata["file_size_bytes"] is None
+
+
 def _project_root() -> Path:
     """Return the repository root based on this test file's location."""
     return Path(__file__).resolve().parents[1]
 
 
-def _load_discovered_sources(sources: list[dict[str, str]]) -> list[dict[str, Any]]:
+def _load_discovered_sources(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Load every discovered source through the production loader contract."""
     return [load_source(source) for source in sources]
 

@@ -13,9 +13,9 @@ Severity = Literal["info", "warning", "error"]
 
 @dataclass(frozen=True)
 class QualityConfig:
-    missing_info_threshold: float = 0.05
-    missing_warning_threshold: float = 0.20
-    missing_error_threshold: float = 0.50
+    missing_info_threshold: float = 0.0
+    missing_warning_threshold: float = 0.05
+    missing_error_threshold: float = 0.20
     duplicate_info_threshold: float = 0.01
     duplicate_warning_threshold: float = 0.05
     duplicate_error_threshold: float = 0.20
@@ -28,9 +28,15 @@ class QualityConfig:
     relationship_error_threshold: float = 0.80
     parent_uniqueness_warning_threshold: float = 0.80
     parent_uniqueness_error_threshold: float = 0.50
+    missingness_enabled: bool = True
 
     def __post_init__(self) -> None:
-        threshold_names = [field.name for field in fields(self)]
+        threshold_names = [
+            field.name for field in fields(self)
+            if field.name != "missingness_enabled"
+        ]
+        if not isinstance(self.missingness_enabled, bool):
+            raise ValueError("missingness_enabled must be a boolean")
         for name in threshold_names:
             value = getattr(self, name)
             if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 <= value <= 1:
@@ -209,12 +215,14 @@ def evaluate(
                 continue
             missing_count = int(missing_count)
             missing_rate = missing_count / row_count
-            if missing_count == row_count:
+            if not quality_config.missingness_enabled:
+                pass
+            elif missing_count == row_count:
                 add(finding_id="column_all_null", severity="error", table_id=table_id, columns=[name],
                     message=f"Column '{name}' is entirely null.",
                     evidence={"row_count": row_count, "missing_count": missing_count, "missing_rate": 1.0},
                     recommended_action="Investigate whether the column is required; otherwise exclude it through an explicit preprocessing policy.")
-            else:
+            elif missing_count > 0:
                 severity = _threshold_severity(missing_rate, quality_config.missing_info_threshold,
                                                quality_config.missing_warning_threshold,
                                                quality_config.missing_error_threshold)

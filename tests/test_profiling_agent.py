@@ -43,6 +43,14 @@ def test_successful_multi_table_run_profiles_counts_and_relationship(tmp_path: P
     assert report.dataset.total_rows == 18
     assert report.dataset.total_columns == 4
     assert report.dataset.relationship_count == len(report.relationships)
+    source_sizes = {
+        source.filename: source.file_size_bytes
+        for source in report.input.sources
+    }
+    assert source_sizes == {
+        "customers.csv": (input_dir / "customers.csv").stat().st_size,
+        "orders.csv": (input_dir / "orders.csv").stat().st_size,
+    }
     tables = {table.table_id: table for table in report.tables}
     assert set(tables) == {"customers", "orders"}
     assert (tables["customers"].row_count, tables["customers"].column_count) == (6, 2)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -60,6 +61,49 @@ def infer_logical_type(series: pd.Series) -> str:
 	return "unknown"
 
 
+_IDENTIFIER_NAME_RE = re.compile(r"(?:^|[_\W])(id|uuid|identifier|key)(?:$|[_\W])", re.IGNORECASE)
+_CODE_NAME_RE = re.compile(
+	r"(?:^|[_\W])(code|zip|zipcode|postal|postcode)(?:$|[_\W])", re.IGNORECASE
+)
+_MEASURE_NAME_RE = re.compile(
+	r"(?:^|[_\W])(price|revenue|amount|total|quantity|qty|weight|score|rating|value|count)(?:$|[_\W])",
+	re.IGNORECASE,
+)
+
+
+def infer_semantic_type(
+	column_name: Any,
+	series: pd.Series,
+	logical_type: str,
+	uniqueness_ratio: float | None,
+) -> str:
+	"""Classify analytical meaning conservatively without changing physical dtype."""
+	name = str(column_name)
+	non_null = series.dropna()
+	name_is_identifier = bool(_IDENTIFIER_NAME_RE.search(name))
+	name_is_code = bool(_CODE_NAME_RE.search(name))
+	name_is_measure = bool(_MEASURE_NAME_RE.search(name))
+	high_uniqueness = uniqueness_ratio is not None and uniqueness_ratio >= 0.8
+	is_integer_like = (
+		pd.api.types.is_integer_dtype(series)
+		or (
+			not non_null.empty
+			and pd.to_numeric(non_null.astype(str).str.strip(), errors="coerce").notna().all()
+			and non_null.astype(str).str.fullmatch(r"[+-]?\d+").all()
+		)
+	)
+
+	if name_is_code and is_integer_like and not name_is_measure:
+		return "code"
+	if name_is_identifier and not name_is_measure:
+		return "identifier"
+	if logical_type == "numeric":
+		return "numerical_measure"
+	if logical_type in {"categorical", "text"} and name_is_identifier and high_uniqueness:
+		return "identifier"
+	return logical_type
+
+
 def _json_value(value: Any) -> Any:
 	if value is None or value is pd.NA:
 		return None
@@ -81,6 +125,7 @@ def _profile_column(column_name: Any, position: int, series: pd.Series) -> dict[
 	unique_count = int(non_null.nunique(dropna=True))
 	uniqueness_ratio = unique_count / non_null_count if non_null_count else None
 	missing_count = int(series.isna().sum())
+	semantic_type = infer_semantic_type(column_name, series, logical_type, uniqueness_ratio)
 	if logical_type == "datetime":
 		profile_series = pd.to_datetime(series, errors="coerce")
 	elif logical_type == "numeric" and not pd.api.types.is_numeric_dtype(series):
@@ -103,6 +148,7 @@ def _profile_column(column_name: Any, position: int, series: pd.Series) -> dict[
 		"position": position,
 		"dtype": str(series.dtype),
 		"logical_type": logical_type,
+		"semantic_type": semantic_type,
 		"nullable": bool(series.isna().any()),
 		"missing_count": missing_count,
 		"missing_percentage": (missing_count / len(series) * 100) if len(series) else None,

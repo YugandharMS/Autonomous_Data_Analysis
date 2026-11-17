@@ -129,7 +129,8 @@ def _tables(profile_result: Mapping[str, Any]) -> tuple[list[TableProfile], dict
             cid = f"{name}::column::{position}"
             mapped = {
                 "column_id": cid, "source_name": label, "position": position,
-                "physical_type": col["dtype"], "semantic_type": col.get("logical_type"),
+                "physical_type": col["dtype"],
+                "semantic_type": col.get("semantic_type", col.get("logical_type")),
                 "semantic_confidence": None,
                 "nulls": {"missing_count": col["missing_count"], "missing_percentage": col.get("missing_percentage")},
                 "uniqueness": {"unique_count": col["unique_count"], "uniqueness_ratio": col.get("uniqueness_ratio"), "duplicated_non_null_count": col.get("duplicated_non_null_count")},
