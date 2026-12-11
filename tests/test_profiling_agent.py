@@ -97,6 +97,8 @@ def test_artifacts_are_valid_json_with_matching_run_ids_and_relative_paths(tmp_p
     assert report_payload["run_id"] == result["run_id"]
     assert manifest["run_id"] == result["run_id"]
     assert manifest["status"] == "completed"
+    assert Path(result["artifacts"]["profiling_report"]).is_file()
+    assert manifest["artifacts"]["profiling_report"]["path"] == "profiling_report.json"
     assert Path(result["artifacts"]["profiling_metadata"]).is_file()
     assert Path(result["artifacts"]["run_manifest"]).is_file()
     assert manifest["artifacts"]["profiling_metadata"]["path"] == "profiling_metadata.json"

@@ -1,0 +1,15 @@
+{
+  "created_at": "2026-12-11T10:25:02Z",
+  "error": {
+    "message": "ProviderExecutionError: interpretation could not be completed.",
+    "stage": "interpretation",
+    "type": "ProviderExecutionError"
+  },
+  "interpretation_status": "failed",
+  "model": null,
+  "profiling_status": "completed",
+  "provider": "configured",
+  "run_id": "run_6ca7397d5c064b529deb0e4b88643b2e",
+  "status": "partial_success",
+  "workflow_version": "1.0"
+}

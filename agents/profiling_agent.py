@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Callable, Mapping
 from dataclasses import fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +24,7 @@ from tools.report_builder import REPORT_BUILDER_VERSION, build_profiling_report
 
 
 PROFILING_AGENT_VERSION = "0.1.0"
+logger = logging.getLogger(__name__)
 
 
 class ProfilingAgentError(RuntimeError):
@@ -59,6 +61,39 @@ class ProfilingAgent:
             return operation(*args, **kwargs)
         except Exception as exc:
             raise ProfilingAgentError(f"{stage_name} failed: {exc}") from exc
+
+    @classmethod
+    def _run_stage(
+        cls,
+        stage_name: str,
+        operation: Any,
+        *args: Any,
+        stage_callback: Callable[[str, str], None] | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        def notify(state: str) -> None:
+            if stage_callback is None:
+                return
+            try:
+                stage_callback(stage_name, state)
+            except Exception as exc:
+                logger.warning(
+                    "Profiling stage callback failed",
+                    extra={
+                        "stage_name": stage_name,
+                        "stage_state": state,
+                        "callback_error_type": type(exc).__name__,
+                    },
+                )
+
+        notify("running")
+        try:
+            result = cls._stage(stage_name, operation, *args, **kwargs)
+        except Exception:
+            notify("failed")
+            raise
+        notify("completed")
+        return result
 
     @staticmethod
     def _new_run_id() -> str:
@@ -122,6 +157,7 @@ class ProfilingAgent:
         cleaning_config: CleaningConfig | None = None,
         relationship_config: RelationshipConfig | Mapping[str, Any] | None = None,
         quality_config: QualityConfig | None = None,
+        stage_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         """Load, profile, assess, optionally clean, validate and persist one run."""
         if not isinstance(input_path, (str, Path)):
@@ -139,22 +175,44 @@ class ProfilingAgent:
         should_clean = self._validate_cleaning_config(cleaning_config)
         active_run_id = run_id if run_id is not None else self._new_run_id()
 
-        tables, source_metadata, failed_sources = self._stage(
-            "input loading", self._load_tables, input_path,
+        tables, source_metadata, failed_sources = self._run_stage(
+            "Dataset validation and ingestion",
+            self._load_tables,
+            input_path,
+            stage_callback=stage_callback,
         )
-        profiles = self._stage("profiling", profile_tables, tables)
-        relationships = self._stage(
-            "relationship inference", infer_relationships,
-            tables, profiles, config=relationship_config,
+        profiles = self._run_stage(
+            "Data profiling",
+            profile_tables,
+            tables,
+            stage_callback=stage_callback,
         )
-        quality = self._stage(
-            "quality assessment", evaluate,
-            profiles, relationships.get("relationships", []), config=quality_config,
+        relationships = self._run_stage(
+            "Relationship detection",
+            infer_relationships,
+            tables,
+            profiles,
+            config=relationship_config,
+            stage_callback=stage_callback,
+        )
+        quality = self._run_stage(
+            "Data quality analysis",
+            evaluate,
+            profiles,
+            relationships.get("relationships", []),
+            config=quality_config,
+            stage_callback=stage_callback,
         )
 
         cleaning_result: Mapping[str, Any] | None = None
         if should_clean:
-            cleaning_result = self._stage("cleaning", clean_tables, tables, cleaning_config)
+            cleaning_result = self._run_stage(
+                "Optional preprocessing",
+                clean_tables,
+                tables,
+                cleaning_config,
+                stage_callback=stage_callback,
+            )
 
         manifest = {
             "source_count": len(source_metadata) + len(failed_sources),
@@ -170,8 +228,9 @@ class ProfilingAgent:
                 "artifact_writer": ARTIFACT_WRITER_VERSION,
             },
         }
-        report = self._stage(
-            "report construction and validation", build_profiling_report,
+        report = self._run_stage(
+            "Profiling report construction and validation",
+            build_profiling_report,
             run_id=active_run_id,
             agent_metadata={"agent_name": self.agent_name, "agent_version": self.agent_version},
             input_manifest=manifest,
@@ -180,6 +239,7 @@ class ProfilingAgent:
             quality_result=quality,
             provenance=provenance,
             cleaning_result=cleaning_result,
+            stage_callback=stage_callback,
         )
         if not isinstance(report, ProfilingReport):
             raise ProfilingAgentError("report construction returned an invalid report type")
@@ -188,12 +248,14 @@ class ProfilingAgent:
         if cleaning_result is not None:
             artifact_args["cleaned_tables"] = cleaning_result["cleaned_tables"]
             artifact_args["cleaning_result"] = cleaning_result
-        artifact_result = self._stage(
-            "artifact persistence", write_profiling_artifacts,
+        artifact_result = self._run_stage(
+            "Profiling artifact persistence",
+            write_profiling_artifacts,
             report,
             run_id=active_run_id,
             file_manager=self.file_manager,
             **artifact_args,
+            stage_callback=stage_callback,
         )
         return {
             "run_id": active_run_id,

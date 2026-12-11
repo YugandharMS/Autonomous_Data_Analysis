@@ -78,8 +78,10 @@ def test_basic_artifact_run_and_manifest(file_manager, tmp_path):
     item = report()
     result = write_profiling_artifacts(item, run_id=item.run_id, file_manager=file_manager)
     run = file_manager.output_root / item.run_id
+    saved_report = json.loads((run / "profiling_report.json").read_text(encoding="utf-8"))
     saved = json.loads((run / "profiling_metadata.json").read_text(encoding="utf-8"))
     manifest = json.loads((run / "run_manifest.json").read_text(encoding="utf-8"))
+    assert saved_report == item.model_dump(mode="json")
     assert saved == item.model_dump(mode="json")
     assert manifest == {
         "manifest_version": MANIFEST_VERSION,
@@ -88,10 +90,14 @@ def test_basic_artifact_run_and_manifest(file_manager, tmp_path):
         "artifact_writer_version": ARTIFACT_WRITER_VERSION,
         "profiling_schema_version": SCHEMA_VERSION,
         "created_at": item.provenance.created_at,
-        "artifacts": {"profiling_metadata": {"path": "profiling_metadata.json", "format": "json"}},
+        "artifacts": {
+            "profiling_report": {"path": "profiling_report.json", "format": "json"},
+            "profiling_metadata": {"path": "profiling_metadata.json", "format": "json"},
+        },
     }
     assert result["status"] == "completed"
     assert Path(result["run_directory"]) == run
+    assert Path(result["artifacts"]["profiling_report"]).is_file()
     assert Path(result["artifacts"]["profiling_metadata"]).is_file()
     assert Path(result["artifacts"]["run_manifest"]).is_file()
     assert result["artifacts"]["cleaned_tables"] == {}
@@ -325,7 +331,13 @@ def test_manifest_is_last_and_no_writer_requests_overwrite(file_manager, monkeyp
     write_profiling_artifacts(item, run_id=item.run_id, file_manager=file_manager,
                               cleaning_result=cleaning_payload(), cleaned_tables={"x": pd.DataFrame({"v": [1]})})
     assert events[-1] == "run_manifest.json"
-    assert events == ["profiling_metadata.json", "cleaning_log.json", "cleaned_data/table_0001.csv", "run_manifest.json"]
+    assert events == [
+        "profiling_report.json",
+        "profiling_metadata.json",
+        "cleaning_log.json",
+        "cleaned_data/table_0001.csv",
+        "run_manifest.json",
+    ]
 
 
 def test_manifest_is_deterministic_and_contains_no_absolute_paths(tmp_path):
@@ -364,5 +376,5 @@ def test_file_manager_methods_are_used_and_other_runs_are_untouched(file_manager
     monkeypatch.setattr(file_manager, "write_dataframe_csv", tracked_csv)
     item = report()
     write_profiling_artifacts(item, run_id=item.run_id, file_manager=file_manager, cleaned_tables={"x": pd.DataFrame({"v": [1]})})
-    assert calls == {"create": 1, "json": 2, "csv": 1}
+    assert calls == {"create": 1, "json": 3, "csv": 1}
     assert marker.read_text(encoding="utf-8") == "keep"

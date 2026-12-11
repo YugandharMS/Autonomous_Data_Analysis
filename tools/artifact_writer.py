@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 from pathlib import Path
 from typing import Any
 
@@ -142,7 +143,11 @@ def write_profiling_artifacts(
     }
     # The persisted artifact names are fixed and disjoint; validate relative
     # layouts before creating the run directory using the collaborator contract.
-    intended_paths = ["profiling_metadata.json", "run_manifest.json"]
+    intended_paths = [
+        "profiling_report.json",
+        "profiling_metadata.json",
+        "run_manifest.json",
+    ]
     if final_cleaning_payload is not None:
         intended_paths.append("cleaning_log.json")
     intended_paths.extend(table_paths.values())
@@ -159,8 +164,18 @@ def write_profiling_artifacts(
 
     written: list[str] = []
     returned_paths: dict[str, Any] = {"cleaned_tables": {}}
-    operation = "write profiling metadata"
+    operation = "write profiling report"
     try:
+        report_path = file_manager.write_json(
+            run_directory,
+            "profiling_report.json",
+            report_payload,
+            overwrite=False,
+        )
+        returned_paths["profiling_report"] = str(report_path)
+        written.append(str(report_path))
+
+        operation = "write profiling metadata"
         report_path = file_manager.write_json(run_directory, "profiling_metadata.json", report_payload, overwrite=False)
         returned_paths["profiling_metadata"] = str(report_path)
         written.append(str(report_path))
@@ -173,6 +188,7 @@ def write_profiling_artifacts(
             written.append(str(cleaning_path))
 
         manifest_artifacts: dict[str, Any] = {
+            "profiling_report": {"path": "profiling_report.json", "format": "json"},
             "profiling_metadata": {"path": "profiling_metadata.json", "format": "json"},
         }
         if cleaning_path is not None:
@@ -213,3 +229,68 @@ def write_profiling_artifacts(
         "run_directory": str(run_directory),
         "artifacts": returned_paths,
     }
+
+
+def write_llm_interpretation_artifacts(
+    *,
+    run_directory: str | Path,
+    file_manager: Any,
+    interpretation_context: Mapping[str, Any],
+    interpretation: Mapping[str, Any] | None,
+    workflow_metadata: Mapping[str, Any],
+    overwrite_existing: bool = False,
+) -> dict[str, Any]:
+    """Persist interpretation transparency and status artifacts for a run."""
+    if not isinstance(file_manager, FileManager):
+        raise TypeError("file_manager must be a FileManager instance")
+    if not isinstance(interpretation_context, Mapping):
+        raise TypeError("interpretation_context must be a mapping")
+    if interpretation is not None and not isinstance(interpretation, Mapping):
+        raise TypeError("interpretation must be a mapping or None")
+    if not isinstance(workflow_metadata, Mapping):
+        raise TypeError("workflow_metadata must be a mapping")
+
+    context_payload = dict(interpretation_context)
+    metadata_payload = dict(workflow_metadata)
+    try:
+        json_context = json.dumps(context_payload, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ArtifactWriterError(
+            "Interpretation context cannot be serialized as JSON."
+        ) from exc
+    try:
+        json_metadata = json.dumps(metadata_payload, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ArtifactWriterError(
+            "Workflow metadata cannot be serialized as JSON."
+        ) from exc
+
+    artifacts: dict[str, Any] = {}
+    try:
+        context_path = file_manager.write_json(
+            run_directory,
+            "interpretation_context.json",
+            json.loads(json_context),
+            overwrite=overwrite_existing,
+        )
+        artifacts["interpretation_context"] = str(context_path)
+        if interpretation is not None:
+            interpretation_path = file_manager.write_json(
+                run_directory,
+                "interpretation.json",
+                dict(interpretation),
+                overwrite=overwrite_existing,
+            )
+            artifacts["interpretation"] = str(interpretation_path)
+        metadata_path = file_manager.write_json(
+            run_directory,
+            "workflow_metadata.json",
+            json.loads(json_metadata),
+            overwrite=overwrite_existing,
+        )
+        artifacts["workflow_metadata"] = str(metadata_path)
+    except Exception as exc:
+        raise ArtifactWriterError(
+            f"Failed to persist LLM interpretation artifacts: {type(exc).__name__}"
+        ) from exc
+    return artifacts

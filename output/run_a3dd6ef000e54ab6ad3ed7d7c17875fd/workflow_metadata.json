@@ -1,0 +1,15 @@
+{
+  "created_at": "2026-12-11T11:20:09Z",
+  "error": {
+    "message": "The configured LLM provider rate or quota limit was reached.",
+    "stage": "interpretation",
+    "type": "ProviderRateLimitError"
+  },
+  "interpretation_status": "failed",
+  "model": "gemini-3.8-flash",
+  "profiling_status": "completed",
+  "provider": "gemini",
+  "run_id": "run_a3dd6ef000e54ab6ad3ed7d7c17875fd",
+  "status": "partial_success",
+  "workflow_version": "1.0"
+}
