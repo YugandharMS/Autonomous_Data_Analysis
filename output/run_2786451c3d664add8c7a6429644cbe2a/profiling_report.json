@@ -1,0 +1,2434 @@
+{
+  "agent": {
+    "agent_name": "ProfilingAgent",
+    "agent_version": "0.1.0"
+  },
+  "cross_table_findings": [],
+  "dataset": {
+    "relationship_count": 4,
+    "table_count": 5,
+    "total_columns": 33,
+    "total_rows": 347578
+  },
+  "input": {
+    "failed_sources": [],
+    "source_count": 5,
+    "sources": [
+      {
+        "extension": ".csv",
+        "file_size_bytes": 9033957,
+        "filename": "olist_customers_dataset.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      },
+      {
+        "extension": ".csv",
+        "file_size_bytes": 15438671,
+        "filename": "olist_order_items_dataset.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      },
+      {
+        "extension": ".csv",
+        "file_size_bytes": 17654914,
+        "filename": "olist_orders_dataset.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      },
+      {
+        "extension": ".csv",
+        "file_size_bytes": 2379446,
+        "filename": "olist_products_dataset.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      },
+      {
+        "extension": ".csv",
+        "file_size_bytes": 174703,
+        "filename": "olist_sellers_dataset.csv",
+        "sheet_name": null,
+        "source_format": "csv"
+      }
+    ]
+  },
+  "llm_interpretation": null,
+  "preprocessing": null,
+  "provenance": {
+    "created_at": "2026-12-12T04:26:01Z",
+    "tool_versions": {
+      "artifact_writer": "0.1.0",
+      "pandas": "3.1.2",
+      "report_builder": "0.1.0"
+    }
+  },
+  "relationships": [
+    {
+      "child_columns": [
+        "olist_orders_dataset::column::1"
+      ],
+      "child_table": "olist_orders_dataset",
+      "confidence": 1.0,
+      "confidence_level": "high",
+      "evidence": {
+        "child_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "child_uniqueness": 1.0,
+        "name_similarity": 1.0,
+        "numeric_text_bridge": false,
+        "parent_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "parent_uniqueness": 1.0,
+        "score_components": {
+          "child_cardinality": 1.0,
+          "child_coverage": 1.0,
+          "name_similarity": 1.0,
+          "parent_coverage": 1.0,
+          "parent_uniqueness": 1.0,
+          "type_compatibility": 1.0
+        },
+        "type_compatibility": 1.0
+      },
+      "measurement": {
+        "child_coverage": 1.0,
+        "child_distinct_count": 99441,
+        "child_effective_non_null_count": 99441,
+        "child_non_null_count": 99441,
+        "child_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        },
+        "measurement_mode": "exact",
+        "measurement_note": "exact distinct-value comparison",
+        "minimum_overlap_count": 2,
+        "overlap_count": 99441,
+        "parent_coverage": 1.0,
+        "parent_distinct_count": 99441,
+        "parent_effective_non_null_count": 99441,
+        "parent_non_null_count": 99441,
+        "parent_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        }
+      },
+      "parent_columns": [
+        "olist_customers_dataset::column::0"
+      ],
+      "parent_table": "olist_customers_dataset",
+      "relationship_type": "one_to_one"
+    },
+    {
+      "child_columns": [
+        "olist_order_items_dataset::column::0"
+      ],
+      "child_table": "olist_order_items_dataset",
+      "confidence": 0.998441,
+      "confidence_level": "high",
+      "evidence": {
+        "child_identifier_evidence": {
+          "has_repeated_values": true,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": false,
+          "uniqueness_ratio": 0.8758632933865956
+        },
+        "child_uniqueness": 0.8758632933865956,
+        "name_similarity": 1.0,
+        "numeric_text_bridge": false,
+        "parent_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "parent_uniqueness": 1.0,
+        "score_components": {
+          "child_cardinality": 0.992206,
+          "child_coverage": 1.0,
+          "name_similarity": 1.0,
+          "parent_coverage": 0.992206,
+          "parent_uniqueness": 1.0,
+          "type_compatibility": 1.0
+        },
+        "type_compatibility": 1.0
+      },
+      "measurement": {
+        "child_coverage": 1.0,
+        "child_distinct_count": 98666,
+        "child_effective_non_null_count": 112650,
+        "child_non_null_count": 112650,
+        "child_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        },
+        "measurement_mode": "exact",
+        "measurement_note": "exact distinct-value comparison",
+        "minimum_overlap_count": 2,
+        "overlap_count": 98666,
+        "parent_coverage": 0.9922064339658692,
+        "parent_distinct_count": 99441,
+        "parent_effective_non_null_count": 99441,
+        "parent_non_null_count": 99441,
+        "parent_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        }
+      },
+      "parent_columns": [
+        "olist_orders_dataset::column::0"
+      ],
+      "parent_table": "olist_orders_dataset",
+      "relationship_type": "one_to_many"
+    },
+    {
+      "child_columns": [
+        "olist_order_items_dataset::column::2"
+      ],
+      "child_table": "olist_order_items_dataset",
+      "confidence": 1.0,
+      "confidence_level": "high",
+      "evidence": {
+        "child_identifier_evidence": {
+          "has_repeated_values": true,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": false,
+          "uniqueness_ratio": 0.29250776742121615
+        },
+        "child_uniqueness": 0.29250776742121615,
+        "name_similarity": 1.0,
+        "numeric_text_bridge": false,
+        "parent_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "parent_uniqueness": 1.0,
+        "score_components": {
+          "child_cardinality": 1.0,
+          "child_coverage": 1.0,
+          "name_similarity": 1.0,
+          "parent_coverage": 1.0,
+          "parent_uniqueness": 1.0,
+          "type_compatibility": 1.0
+        },
+        "type_compatibility": 1.0
+      },
+      "measurement": {
+        "child_coverage": 1.0,
+        "child_distinct_count": 32951,
+        "child_effective_non_null_count": 112650,
+        "child_non_null_count": 112650,
+        "child_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        },
+        "measurement_mode": "exact",
+        "measurement_note": "exact distinct-value comparison",
+        "minimum_overlap_count": 2,
+        "overlap_count": 32951,
+        "parent_coverage": 1.0,
+        "parent_distinct_count": 32951,
+        "parent_effective_non_null_count": 32951,
+        "parent_non_null_count": 32951,
+        "parent_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        }
+      },
+      "parent_columns": [
+        "olist_products_dataset::column::0"
+      ],
+      "parent_table": "olist_products_dataset",
+      "relationship_type": "one_to_many"
+    },
+    {
+      "child_columns": [
+        "olist_order_items_dataset::column::3"
+      ],
+      "child_table": "olist_order_items_dataset",
+      "confidence": 1.0,
+      "confidence_level": "high",
+      "evidence": {
+        "child_identifier_evidence": {
+          "has_repeated_values": true,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": false,
+          "uniqueness_ratio": 0.027474478473146914
+        },
+        "child_uniqueness": 0.027474478473146914,
+        "name_similarity": 1.0,
+        "numeric_text_bridge": false,
+        "parent_identifier_evidence": {
+          "has_repeated_values": false,
+          "missing_ratio": 0.0,
+          "non_null_values_are_unique": true,
+          "uniqueness_ratio": 1.0
+        },
+        "parent_uniqueness": 1.0,
+        "score_components": {
+          "child_cardinality": 1.0,
+          "child_coverage": 1.0,
+          "name_similarity": 1.0,
+          "parent_coverage": 1.0,
+          "parent_uniqueness": 1.0,
+          "type_compatibility": 1.0
+        },
+        "type_compatibility": 1.0
+      },
+      "measurement": {
+        "child_coverage": 1.0,
+        "child_distinct_count": 3095,
+        "child_effective_non_null_count": 112650,
+        "child_non_null_count": 112650,
+        "child_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        },
+        "measurement_mode": "exact",
+        "measurement_note": "exact distinct-value comparison",
+        "minimum_overlap_count": 2,
+        "overlap_count": 3095,
+        "parent_coverage": 1.0,
+        "parent_distinct_count": 3095,
+        "parent_effective_non_null_count": 3095,
+        "parent_non_null_count": 3095,
+        "parent_soft_nulls": {
+          "count": 0,
+          "detected": false,
+          "excluded_from_measurement": false,
+          "share": 0.0,
+          "values": []
+        }
+      },
+      "parent_columns": [
+        "olist_sellers_dataset::column::0"
+      ],
+      "parent_table": "olist_sellers_dataset",
+      "relationship_type": "one_to_many"
+    }
+  ],
+  "run_id": "run_2786451c3d664add8c7a6429644cbe2a",
+  "schema_version": "1.0",
+  "tables": [
+    {
+      "candidate_keys": null,
+      "column_count": 5,
+      "columns": [
+        {
+          "categorical": {
+            "cardinality": 99441,
+            "count": 99441,
+            "distinct_non_null_count": 99441,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00012a2ce6f8dcda20d059ce98491703"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000161a058600d5901f007fab4c27140"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0001fd6190edaaf884bcaf3d49edf079"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0002414f95344307404f0ace7a26f1d5"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000379cdec625522490c315e70c7a9fb"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0004164d20a9e969af783496f3408652"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000419c5494106c306a97b5635748086"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00046a560d407e99b969756e0b10f282"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00050bf6e01e69d5c0fd612f1bcfb69c"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000598caf2ef4117407665ac33275130"
+              }
+            ],
+            "unique_count": 99441
+          },
+          "column_id": "olist_customers_dataset::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "customer_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 99441,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 96096,
+            "count": 99441,
+            "distinct_non_null_count": 96096,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 17,
+                "percentage": 0.0170955642038998,
+                "value": "8d50f5eadf50201ccdcedfb9e2ac8455"
+              },
+              {
+                "count": 9,
+                "percentage": 0.009050592813829306,
+                "value": "3e43e6105506432c953e165fb2acf44c"
+              },
+              {
+                "count": 7,
+                "percentage": 0.007039349966311682,
+                "value": "1b6c7548a2a1f9037c1fd3ddfed95f33"
+              },
+              {
+                "count": 7,
+                "percentage": 0.007039349966311682,
+                "value": "6469f99c1f9dfae7733b25662e7f1782"
+              },
+              {
+                "count": 7,
+                "percentage": 0.007039349966311682,
+                "value": "ca77025e7201e3b30c44b472ff346268"
+              },
+              {
+                "count": 6,
+                "percentage": 0.006033728542552871,
+                "value": "12f5d6e1cbf93dafd9dcc19095df0b3d"
+              },
+              {
+                "count": 6,
+                "percentage": 0.006033728542552871,
+                "value": "47c1a3033b8b77b3ab6e109eb4d5fdf3"
+              },
+              {
+                "count": 6,
+                "percentage": 0.006033728542552871,
+                "value": "63cfc61cee11cbe306bff5857d00bfe4"
+              },
+              {
+                "count": 6,
+                "percentage": 0.006033728542552871,
+                "value": "dc813062e0fc23409cd255f7f53c7074"
+              },
+              {
+                "count": 6,
+                "percentage": 0.006033728542552871,
+                "value": "de34b16117594161a6a89c50b289d35a"
+              }
+            ],
+            "unique_count": 96096
+          },
+          "column_id": "olist_customers_dataset::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "customer_unique_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 3345,
+            "unique_count": 96096,
+            "uniqueness_ratio": 0.9663619633752677
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_customers_dataset::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 99441,
+            "finite_count": 99441,
+            "infinite_count": 0,
+            "maximum": 99990.0,
+            "mean": 35137.47458291851,
+            "median": 24416.0,
+            "minimum": 1003.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 11347.0,
+              "0.5": 24416.0,
+              "0.75": 58900.0
+            },
+            "standard_deviation": 29797.938996206114,
+            "variance": 887917168.4216211
+          },
+          "physical_type": "int64",
+          "position": 2,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "code",
+          "source_name": "customer_zip_code_prefix",
+          "uniqueness": {
+            "duplicated_non_null_count": 84447,
+            "unique_count": 14994,
+            "uniqueness_ratio": 0.15078287627839623
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 4119,
+            "count": 99441,
+            "distinct_non_null_count": 4119,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 15540,
+                "percentage": 15.627356925211936,
+                "value": "sao paulo"
+              },
+              {
+                "count": 6882,
+                "percentage": 6.920686638308142,
+                "value": "rio de janeiro"
+              },
+              {
+                "count": 2773,
+                "percentage": 2.7885882080831847,
+                "value": "belo horizonte"
+              },
+              {
+                "count": 2131,
+                "percentage": 2.142979254030028,
+                "value": "brasilia"
+              },
+              {
+                "count": 1521,
+                "percentage": 1.5295501855371527,
+                "value": "curitiba"
+              },
+              {
+                "count": 1444,
+                "percentage": 1.4521173359077242,
+                "value": "campinas"
+              },
+              {
+                "count": 1379,
+                "percentage": 1.3867519433634015,
+                "value": "porto alegre"
+              },
+              {
+                "count": 1245,
+                "percentage": 1.2519986725797205,
+                "value": "salvador"
+              },
+              {
+                "count": 1189,
+                "percentage": 1.1956838728492272,
+                "value": "guarulhos"
+              },
+              {
+                "count": 938,
+                "percentage": 0.9432728954857654,
+                "value": "sao bernardo do campo"
+              }
+            ],
+            "unique_count": 4119
+          },
+          "column_id": "olist_customers_dataset::column::3",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 3,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "customer_city",
+          "uniqueness": {
+            "duplicated_non_null_count": 95322,
+            "unique_count": 4119,
+            "uniqueness_ratio": 0.04142154644462546
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 27,
+            "count": 99441,
+            "distinct_non_null_count": 27,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 41746,
+                "percentage": 41.980671956235355,
+                "value": "SP"
+              },
+              {
+                "count": 12852,
+                "percentage": 12.924246538148248,
+                "value": "RJ"
+              },
+              {
+                "count": 11635,
+                "percentage": 11.700405265433774,
+                "value": "MG"
+              },
+              {
+                "count": 5466,
+                "percentage": 5.496726702265665,
+                "value": "RS"
+              },
+              {
+                "count": 5045,
+                "percentage": 5.073360082863205,
+                "value": "PR"
+              },
+              {
+                "count": 3637,
+                "percentage": 3.657445118210798,
+                "value": "SC"
+              },
+              {
+                "count": 3380,
+                "percentage": 3.399000412304784,
+                "value": "BA"
+              },
+              {
+                "count": 2140,
+                "percentage": 2.1520298468438575,
+                "value": "DF"
+              },
+              {
+                "count": 2033,
+                "percentage": 2.0444283545016644,
+                "value": "ES"
+              },
+              {
+                "count": 2020,
+                "percentage": 2.0313552759927997,
+                "value": "GO"
+              }
+            ],
+            "unique_count": 27
+          },
+          "column_id": "olist_customers_dataset::column::4",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 4,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "customer_state",
+          "uniqueness": {
+            "duplicated_non_null_count": 99414,
+            "unique_count": 27,
+            "uniqueness_ratio": 0.00027151778441487917
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [],
+      "row_count": 99441,
+      "source_name": "olist_customers_dataset",
+      "table_id": "olist_customers_dataset"
+    },
+    {
+      "candidate_keys": null,
+      "column_count": 7,
+      "columns": [
+        {
+          "categorical": {
+            "cardinality": 98666,
+            "count": 112650,
+            "distinct_non_null_count": 98666,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 21,
+                "percentage": 0.018641810918774968,
+                "value": "8272b63d03f5f79c56e9e4120aec44ef"
+              },
+              {
+                "count": 20,
+                "percentage": 0.01775410563692854,
+                "value": "1b15974a0141d54e36626dca3fdc731a"
+              },
+              {
+                "count": 20,
+                "percentage": 0.01775410563692854,
+                "value": "ab14fdcfbe524636d65ee38360e22ce8"
+              },
+              {
+                "count": 15,
+                "percentage": 0.013315579227696404,
+                "value": "428a2f660dc84138d969ccd69a0ab6d5"
+              },
+              {
+                "count": 15,
+                "percentage": 0.013315579227696404,
+                "value": "9ef13efd6949e4573a18964dd1bbe7f5"
+              },
+              {
+                "count": 14,
+                "percentage": 0.012427873945849977,
+                "value": "73c8ab38f07dc94389065f7eba4f297a"
+              },
+              {
+                "count": 14,
+                "percentage": 0.012427873945849977,
+                "value": "9bdc4d4c71aa1de4606060929dee888c"
+              },
+              {
+                "count": 13,
+                "percentage": 0.01154016866400355,
+                "value": "37ee401157a3a0b28c9c6d0ed8c3b24b"
+              },
+              {
+                "count": 12,
+                "percentage": 0.010652463382157123,
+                "value": "2c2a19b5703863c908512d135aa6accc"
+              },
+              {
+                "count": 12,
+                "percentage": 0.010652463382157123,
+                "value": "3a213fcdfe7d98be74ea0dc05a8b31ae"
+              }
+            ],
+            "unique_count": 98666
+          },
+          "column_id": "olist_order_items_dataset::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "order_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 13984,
+            "unique_count": 98666,
+            "uniqueness_ratio": 0.8758632933865956
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_order_items_dataset::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 112650,
+            "finite_count": 112650,
+            "infinite_count": 0,
+            "maximum": 21.0,
+            "mean": 1.1978339991122948,
+            "median": 1.0,
+            "minimum": 1.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 1.0,
+              "0.5": 1.0,
+              "0.75": 1.0
+            },
+            "standard_deviation": 0.7051240313951733,
+            "variance": 0.4971998996509814
+          },
+          "physical_type": "int64",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "order_item_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 112629,
+            "unique_count": 21,
+            "uniqueness_ratio": 0.00018641810918774968
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 32951,
+            "count": 112650,
+            "distinct_non_null_count": 32951,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 527,
+                "percentage": 0.467820683533067,
+                "value": "aca2eb7d00ea1a7b8ebd4e68314663af"
+              },
+              {
+                "count": 488,
+                "percentage": 0.43320017754105633,
+                "value": "99a4788cb24856965c36a24e339b6058"
+              },
+              {
+                "count": 484,
+                "percentage": 0.42964935641367064,
+                "value": "422879e10f46682990de24d770e7f83d"
+              },
+              {
+                "count": 392,
+                "percentage": 0.3479804704837994,
+                "value": "389d119b48cf3043d311335e499d9c6b"
+              },
+              {
+                "count": 388,
+                "percentage": 0.3444296493564136,
+                "value": "368c6c730842d78016ad823897a372db"
+              },
+              {
+                "count": 373,
+                "percentage": 0.33111407012871724,
+                "value": "53759a2ecddad2bb87a079a1f1519f73"
+              },
+              {
+                "count": 343,
+                "percentage": 0.3044829116733244,
+                "value": "d1c427060a0f73f6b889a5c7c61f2ac4"
+              },
+              {
+                "count": 323,
+                "percentage": 0.2867288060363959,
+                "value": "53b36df67ebb7c41585e8d54d6772e08"
+              },
+              {
+                "count": 281,
+                "percentage": 0.24944518419884598,
+                "value": "154e7e31ebfa092203795c972e5804a6"
+              },
+              {
+                "count": 274,
+                "percentage": 0.243231247225921,
+                "value": "3dd2a17168ec895c781a9191c1e95ad7"
+              }
+            ],
+            "unique_count": 32951
+          },
+          "column_id": "olist_order_items_dataset::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 2,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "product_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 79699,
+            "unique_count": 32951,
+            "uniqueness_ratio": 0.29250776742121615
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 3095,
+            "count": 112650,
+            "distinct_non_null_count": 3095,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 2033,
+                "percentage": 1.8047048379937862,
+                "value": "6560211a19b47992c3666cc44a7e94c0"
+              },
+              {
+                "count": 1987,
+                "percentage": 1.7638703950288503,
+                "value": "4a3ca9315b744ce9f8e9374361493884"
+              },
+              {
+                "count": 1931,
+                "percentage": 1.7141588992454506,
+                "value": "1f50f920176fa81dab994f9023523100"
+              },
+              {
+                "count": 1775,
+                "percentage": 1.575676875277408,
+                "value": "cc419e0650a3c5ba77189a1882b7556a"
+              },
+              {
+                "count": 1551,
+                "percentage": 1.3768308921438082,
+                "value": "da8622b14eb17ae2831f4ac5b9dab84a"
+              },
+              {
+                "count": 1499,
+                "percentage": 1.330670217487794,
+                "value": "955fee9216a65b617aa5c0531780ce60"
+              },
+              {
+                "count": 1428,
+                "percentage": 1.2676431424766976,
+                "value": "1025f0e2d44d7041d6cf58b6550e0bfa"
+              },
+              {
+                "count": 1364,
+                "percentage": 1.2108300044385263,
+                "value": "7c67e1448b00f6e969d365cea6b010ab"
+              },
+              {
+                "count": 1203,
+                "percentage": 1.0679094540612517,
+                "value": "ea8482cd71df3c1969d7b9473ff13abc"
+              },
+              {
+                "count": 1171,
+                "percentage": 1.0395028850421661,
+                "value": "7a67c85e85bb2ce8582c35f2203ad736"
+              }
+            ],
+            "unique_count": 3095
+          },
+          "column_id": "olist_order_items_dataset::column::3",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 3,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "seller_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 109555,
+            "unique_count": 3095,
+            "uniqueness_ratio": 0.027474478473146914
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_order_items_dataset::column::4",
+          "datetime": {
+            "count": 112650,
+            "invalid_count": 0,
+            "maximum": "2020-04-09T22:35:08",
+            "minimum": "2016-09-19T00:15:34",
+            "missing_count": 0,
+            "temporal_range_seconds": 112227574.0
+          },
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 4,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "shipping_limit_date",
+          "uniqueness": {
+            "duplicated_non_null_count": 19332,
+            "unique_count": 93318,
+            "uniqueness_ratio": 0.8283888149134487
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_order_items_dataset::column::5",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 112650,
+            "finite_count": 112650,
+            "infinite_count": 0,
+            "maximum": 6735.0,
+            "mean": 120.65373901464713,
+            "median": 74.99,
+            "minimum": 0.85,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 39.9,
+              "0.5": 74.99,
+              "0.75": 134.9
+            },
+            "standard_deviation": 183.6339280502594,
+            "variance": 33721.41953116785
+          },
+          "physical_type": "float64",
+          "position": 5,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "price",
+          "uniqueness": {
+            "duplicated_non_null_count": 106682,
+            "unique_count": 5968,
+            "uniqueness_ratio": 0.05297825122059476
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_order_items_dataset::column::6",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 112650,
+            "finite_count": 112650,
+            "infinite_count": 0,
+            "maximum": 409.68,
+            "mean": 19.990319928983578,
+            "median": 16.26,
+            "minimum": 0.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 13.08,
+              "0.5": 16.26,
+              "0.75": 21.15
+            },
+            "standard_deviation": 15.806405412297082,
+            "variance": 249.8424520578945
+          },
+          "physical_type": "float64",
+          "position": 6,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "freight_value",
+          "uniqueness": {
+            "duplicated_non_null_count": 105651,
+            "unique_count": 6999,
+            "uniqueness_ratio": 0.06213049267643143
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [],
+      "row_count": 112650,
+      "source_name": "olist_order_items_dataset",
+      "table_id": "olist_order_items_dataset"
+    },
+    {
+      "candidate_keys": null,
+      "column_count": 8,
+      "columns": [
+        {
+          "categorical": {
+            "cardinality": 99441,
+            "count": 99441,
+            "distinct_non_null_count": 99441,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00010242fe8c5a6d1ba2dd792cb16214"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00018f77f2f0320c557190d7a144bdd3"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000229ec398224ef6ca0657da4fc703e"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00024acbcdf0a6daa1e931b038114c75"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00042b26cf59d7ce69dfabb4e55b4fd9"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00048cc3ae777c65dbb7d2a0634bc1ea"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00054e8431b9d7675808bcb819fb4a32"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000576fe39319847cbb9d288c5617fa6"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0005a1a1728c9d785b8e2b08b904576c"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0005f50442cb953dcd1d21e1fb923495"
+              }
+            ],
+            "unique_count": 99441
+          },
+          "column_id": "olist_orders_dataset::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "order_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 99441,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 99441,
+            "count": 99441,
+            "distinct_non_null_count": 99441,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00012a2ce6f8dcda20d059ce98491703"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000161a058600d5901f007fab4c27140"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0001fd6190edaaf884bcaf3d49edf079"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0002414f95344307404f0ace7a26f1d5"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000379cdec625522490c315e70c7a9fb"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "0004164d20a9e969af783496f3408652"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000419c5494106c306a97b5635748086"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00046a560d407e99b969756e0b10f282"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "00050bf6e01e69d5c0fd612f1bcfb69c"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0010056214237588116,
+                "value": "000598caf2ef4117407665ac33275130"
+              }
+            ],
+            "unique_count": 99441
+          },
+          "column_id": "olist_orders_dataset::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "customer_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 99441,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 8,
+            "count": 99441,
+            "distinct_non_null_count": 8,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 96478,
+                "percentage": 97.02034372140264,
+                "value": "delivered"
+              },
+              {
+                "count": 1107,
+                "percentage": 1.1132229161010045,
+                "value": "shipped"
+              },
+              {
+                "count": 625,
+                "percentage": 0.6285133898492574,
+                "value": "canceled"
+              },
+              {
+                "count": 609,
+                "percentage": 0.6124234470691163,
+                "value": "unavailable"
+              },
+              {
+                "count": 314,
+                "percentage": 0.3157651270602669,
+                "value": "invoiced"
+              },
+              {
+                "count": 301,
+                "percentage": 0.3026920485514023,
+                "value": "processing"
+              },
+              {
+                "count": 5,
+                "percentage": 0.005028107118794059,
+                "value": "created"
+              },
+              {
+                "count": 2,
+                "percentage": 0.0020112428475176232,
+                "value": "approved"
+              }
+            ],
+            "unique_count": 8
+          },
+          "column_id": "olist_orders_dataset::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 2,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "order_status",
+          "uniqueness": {
+            "duplicated_non_null_count": 99433,
+            "unique_count": 8,
+            "uniqueness_ratio": 8.044971390070494e-05
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_orders_dataset::column::3",
+          "datetime": {
+            "count": 99441,
+            "invalid_count": 0,
+            "maximum": "2018-10-17T17:30:18",
+            "minimum": "2016-09-04T21:15:19",
+            "missing_count": 0,
+            "temporal_range_seconds": 66773699.0
+          },
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 3,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "order_purchase_timestamp",
+          "uniqueness": {
+            "duplicated_non_null_count": 566,
+            "unique_count": 98875,
+            "uniqueness_ratio": 0.9943081827415251
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_orders_dataset::column::4",
+          "datetime": {
+            "count": 99281,
+            "invalid_count": 0,
+            "maximum": "2018-09-03T17:40:06",
+            "minimum": "2016-09-15T12:16:38",
+            "missing_count": 160,
+            "temporal_range_seconds": 62054608.0
+          },
+          "nulls": {
+            "missing_count": 160,
+            "missing_percentage": 0.1608994278014099
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 4,
+          "quality_findings": [
+            "missing_rate_high"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "order_approved_at",
+          "uniqueness": {
+            "duplicated_non_null_count": 8548,
+            "unique_count": 90733,
+            "uniqueness_ratio": 0.9139009478147884
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_orders_dataset::column::5",
+          "datetime": {
+            "count": 97658,
+            "invalid_count": 0,
+            "maximum": "2018-09-11T19:48:28",
+            "minimum": "2016-10-08T10:34:01",
+            "missing_count": 1783,
+            "temporal_range_seconds": 60772467.0
+          },
+          "nulls": {
+            "missing_count": 1783,
+            "missing_percentage": 1.7930229985619612
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 5,
+          "quality_findings": [
+            "missing_rate_high::olist_orders_dataset::2"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "order_delivered_carrier_date",
+          "uniqueness": {
+            "duplicated_non_null_count": 16640,
+            "unique_count": 81018,
+            "uniqueness_ratio": 0.829609453398595
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_orders_dataset::column::6",
+          "datetime": {
+            "count": 96476,
+            "invalid_count": 0,
+            "maximum": "2018-10-17T13:22:46",
+            "minimum": "2016-10-11T13:46:32",
+            "missing_count": 2965,
+            "temporal_range_seconds": 63588974.0
+          },
+          "nulls": {
+            "missing_count": 2965,
+            "missing_percentage": 2.981667521444877
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 6,
+          "quality_findings": [
+            "missing_rate_high::olist_orders_dataset::3"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "order_delivered_customer_date",
+          "uniqueness": {
+            "duplicated_non_null_count": 812,
+            "unique_count": 95664,
+            "uniqueness_ratio": 0.9915833989800572
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_orders_dataset::column::7",
+          "datetime": {
+            "count": 99441,
+            "invalid_count": 0,
+            "maximum": "2018-11-12T00:00:00",
+            "minimum": "2016-09-30T00:00:00",
+            "missing_count": 0,
+            "temporal_range_seconds": 66787200.0
+          },
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 7,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "datetime",
+          "source_name": "order_estimated_delivery_date",
+          "uniqueness": {
+            "duplicated_non_null_count": 98982,
+            "unique_count": 459,
+            "uniqueness_ratio": 0.004615802335052946
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [
+        {
+          "columns": [
+            "order_approved_at"
+          ],
+          "evidence": {
+            "missing_count": 160,
+            "missing_rate": 0.0016089942780140988,
+            "row_count": 99441
+          },
+          "finding_id": "missing_rate_high",
+          "message": "Column 'order_approved_at' contains 0.2% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_orders_dataset"
+        },
+        {
+          "columns": [
+            "order_delivered_carrier_date"
+          ],
+          "evidence": {
+            "missing_count": 1783,
+            "missing_rate": 0.017930229985619613,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 99441
+          },
+          "finding_id": "missing_rate_high::olist_orders_dataset::2",
+          "message": "Column 'order_delivered_carrier_date' contains 1.8% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_orders_dataset"
+        },
+        {
+          "columns": [
+            "order_delivered_customer_date"
+          ],
+          "evidence": {
+            "missing_count": 2965,
+            "missing_rate": 0.02981667521444877,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 99441
+          },
+          "finding_id": "missing_rate_high::olist_orders_dataset::3",
+          "message": "Column 'order_delivered_customer_date' contains 3.0% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_orders_dataset"
+        }
+      ],
+      "row_count": 99441,
+      "source_name": "olist_orders_dataset",
+      "table_id": "olist_orders_dataset"
+    },
+    {
+      "candidate_keys": null,
+      "column_count": 9,
+      "columns": [
+        {
+          "categorical": {
+            "cardinality": 32951,
+            "count": 32951,
+            "distinct_non_null_count": 32951,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "00066f42aeeb9f3007548bb9d3f33c38"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "00088930e925c41fd95ebfe695fd2655"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "0009406fd7479715e4bef61dd91f2462"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "000b8f95fcb9e0096488278317764d19"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "000d9be29b5207b54e86aa1b1ac54872"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "0011c512eb256aa0dbbb544d8dffcf6e"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "00126f27c813603687e6ce486d909d01"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "001795ec6f1b187d37335e1c4704762e"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "001b237c0e9bb435f2e54071129237e9"
+              },
+              {
+                "count": 1,
+                "percentage": 0.0030348092622378684,
+                "value": "001b72dfd63e9833e8c02742adf472e3"
+              }
+            ],
+            "unique_count": 32951
+          },
+          "column_id": "olist_products_dataset::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "product_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 32951,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 73,
+            "count": 32341,
+            "distinct_non_null_count": 73,
+            "missing_count": 610,
+            "top_values": [
+              {
+                "count": 3029,
+                "percentage": 9.365820475557342,
+                "value": "cama_mesa_banho"
+              },
+              {
+                "count": 2867,
+                "percentage": 8.86490832070746,
+                "value": "esporte_lazer"
+              },
+              {
+                "count": 2657,
+                "percentage": 8.215577749605764,
+                "value": "moveis_decoracao"
+              },
+              {
+                "count": 2444,
+                "percentage": 7.556971027488328,
+                "value": "beleza_saude"
+              },
+              {
+                "count": 2335,
+                "percentage": 7.21993754058316,
+                "value": "utilidades_domesticas"
+              },
+              {
+                "count": 1900,
+                "percentage": 5.874895643301073,
+                "value": "automotivo"
+              },
+              {
+                "count": 1639,
+                "percentage": 5.06787050493182,
+                "value": "informatica_acessorios"
+              },
+              {
+                "count": 1411,
+                "percentage": 4.362883027735691,
+                "value": "brinquedos"
+              },
+              {
+                "count": 1329,
+                "percentage": 4.109334899972172,
+                "value": "relogios_presentes"
+              },
+              {
+                "count": 1134,
+                "percentage": 3.5063850839491666,
+                "value": "telefonia"
+              }
+            ],
+            "unique_count": 73
+          },
+          "column_id": "olist_products_dataset::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 610,
+            "missing_percentage": 1.8512336499650999
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 1,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::4"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "product_category_name",
+          "uniqueness": {
+            "duplicated_non_null_count": 32268,
+            "unique_count": 73,
+            "uniqueness_ratio": 0.0022571967471630436
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 610,
+            "missing_percentage": 1.8512336499650999
+          },
+          "numeric": {
+            "count": 32341,
+            "finite_count": 32341,
+            "infinite_count": 0,
+            "maximum": 76.0,
+            "mean": 48.47694876472589,
+            "median": 51.0,
+            "minimum": 5.0,
+            "missing_count": 610,
+            "quantiles": {
+              "0.25": 42.0,
+              "0.5": 51.0,
+              "0.75": 57.0
+            },
+            "standard_deviation": 10.245740725237239,
+            "variance": 104.97520300878489
+          },
+          "physical_type": "float64",
+          "position": 2,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::8"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_name_lenght",
+          "uniqueness": {
+            "duplicated_non_null_count": 32275,
+            "unique_count": 66,
+            "uniqueness_ratio": 0.002040753223462478
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::3",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 610,
+            "missing_percentage": 1.8512336499650999
+          },
+          "numeric": {
+            "count": 32341,
+            "finite_count": 32341,
+            "infinite_count": 0,
+            "maximum": 3992.0,
+            "mean": 771.4952846232337,
+            "median": 595.0,
+            "minimum": 4.0,
+            "missing_count": 610,
+            "quantiles": {
+              "0.25": 339.0,
+              "0.5": 595.0,
+              "0.75": 972.0
+            },
+            "standard_deviation": 635.1152246349538,
+            "variance": 403371.34856310784
+          },
+          "physical_type": "float64",
+          "position": 3,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::5"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_description_lenght",
+          "uniqueness": {
+            "duplicated_non_null_count": 29381,
+            "unique_count": 2960,
+            "uniqueness_ratio": 0.09152469002195356
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::4",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 610,
+            "missing_percentage": 1.8512336499650999
+          },
+          "numeric": {
+            "count": 32341,
+            "finite_count": 32341,
+            "infinite_count": 0,
+            "maximum": 20.0,
+            "mean": 2.1889861166939797,
+            "median": 1.0,
+            "minimum": 1.0,
+            "missing_count": 610,
+            "quantiles": {
+              "0.25": 1.0,
+              "0.5": 1.0,
+              "0.75": 3.0
+            },
+            "standard_deviation": 1.7367656379315446,
+            "variance": 3.016354881099765
+          },
+          "physical_type": "float64",
+          "position": 4,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::9"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_photos_qty",
+          "uniqueness": {
+            "duplicated_non_null_count": 32322,
+            "unique_count": 19,
+            "uniqueness_ratio": 0.0005874895643301073
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::5",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 2,
+            "missing_percentage": 0.006069618524475737
+          },
+          "numeric": {
+            "count": 32949,
+            "finite_count": 32949,
+            "infinite_count": 0,
+            "maximum": 40425.0,
+            "mean": 2276.4724877841513,
+            "median": 700.0,
+            "minimum": 0.0,
+            "missing_count": 2,
+            "quantiles": {
+              "0.25": 300.0,
+              "0.5": 700.0,
+              "0.75": 1900.0
+            },
+            "standard_deviation": 4282.038730977007,
+            "variance": 18335855.693587177
+          },
+          "physical_type": "float64",
+          "position": 5,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::10"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_weight_g",
+          "uniqueness": {
+            "duplicated_non_null_count": 30745,
+            "unique_count": 2204,
+            "uniqueness_ratio": 0.06689125618379921
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::6",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 2,
+            "missing_percentage": 0.006069618524475737
+          },
+          "numeric": {
+            "count": 32949,
+            "finite_count": 32949,
+            "infinite_count": 0,
+            "maximum": 105.0,
+            "mean": 30.81507784758263,
+            "median": 25.0,
+            "minimum": 7.0,
+            "missing_count": 2,
+            "quantiles": {
+              "0.25": 18.0,
+              "0.5": 25.0,
+              "0.75": 38.0
+            },
+            "standard_deviation": 16.914458054065967,
+            "variance": 286.09889126275704
+          },
+          "physical_type": "float64",
+          "position": 6,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::7"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_length_cm",
+          "uniqueness": {
+            "duplicated_non_null_count": 32850,
+            "unique_count": 99,
+            "uniqueness_ratio": 0.003004643540016389
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::7",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 2,
+            "missing_percentage": 0.006069618524475737
+          },
+          "numeric": {
+            "count": 32949,
+            "finite_count": 32949,
+            "infinite_count": 0,
+            "maximum": 105.0,
+            "mean": 16.937661234028347,
+            "median": 13.0,
+            "minimum": 2.0,
+            "missing_count": 2,
+            "quantiles": {
+              "0.25": 8.0,
+              "0.5": 13.0,
+              "0.75": 21.0
+            },
+            "standard_deviation": 13.637554061749494,
+            "variance": 185.98288078714015
+          },
+          "physical_type": "float64",
+          "position": 7,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::6"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_height_cm",
+          "uniqueness": {
+            "duplicated_non_null_count": 32847,
+            "unique_count": 102,
+            "uniqueness_ratio": 0.00309569334425931
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_products_dataset::column::8",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 2,
+            "missing_percentage": 0.006069618524475737
+          },
+          "numeric": {
+            "count": 32949,
+            "finite_count": 32949,
+            "infinite_count": 0,
+            "maximum": 118.0,
+            "mean": 23.196728277034204,
+            "median": 20.0,
+            "minimum": 6.0,
+            "missing_count": 2,
+            "quantiles": {
+              "0.25": 15.0,
+              "0.5": 20.0,
+              "0.75": 30.0
+            },
+            "standard_deviation": 12.079047453227835,
+            "variance": 145.90338737732986
+          },
+          "physical_type": "float64",
+          "position": 8,
+          "quality_findings": [
+            "missing_rate_high::olist_products_dataset::11"
+          ],
+          "semantic_confidence": null,
+          "semantic_type": "numerical_measure",
+          "source_name": "product_width_cm",
+          "uniqueness": {
+            "duplicated_non_null_count": 32854,
+            "unique_count": 95,
+            "uniqueness_ratio": 0.002883243801025828
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [
+        {
+          "columns": [
+            "product_category_name"
+          ],
+          "evidence": {
+            "missing_count": 610,
+            "missing_rate": 0.018512336499651,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::4",
+          "message": "Column 'product_category_name' contains 1.9% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_description_lenght"
+          ],
+          "evidence": {
+            "missing_count": 610,
+            "missing_rate": 0.018512336499651,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::5",
+          "message": "Column 'product_description_lenght' contains 1.9% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_height_cm"
+          ],
+          "evidence": {
+            "missing_count": 2,
+            "missing_rate": 6.069618524475737e-05,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::6",
+          "message": "Column 'product_height_cm' contains 0.0% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_length_cm"
+          ],
+          "evidence": {
+            "missing_count": 2,
+            "missing_rate": 6.069618524475737e-05,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::7",
+          "message": "Column 'product_length_cm' contains 0.0% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_name_lenght"
+          ],
+          "evidence": {
+            "missing_count": 610,
+            "missing_rate": 0.018512336499651,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::8",
+          "message": "Column 'product_name_lenght' contains 1.9% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_photos_qty"
+          ],
+          "evidence": {
+            "missing_count": 610,
+            "missing_rate": 0.018512336499651,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::9",
+          "message": "Column 'product_photos_qty' contains 1.9% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_weight_g"
+          ],
+          "evidence": {
+            "missing_count": 2,
+            "missing_rate": 6.069618524475737e-05,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::10",
+          "message": "Column 'product_weight_g' contains 0.0% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        },
+        {
+          "columns": [
+            "product_width_cm"
+          ],
+          "evidence": {
+            "missing_count": 2,
+            "missing_rate": 6.069618524475737e-05,
+            "report_builder": {
+              "original_finding_id": "missing_rate_high"
+            },
+            "row_count": 32951
+          },
+          "finding_id": "missing_rate_high::olist_products_dataset::11",
+          "message": "Column 'product_width_cm' contains 0.0% missing values.",
+          "recommended_action": "Investigate source completeness before downstream analysis.",
+          "rule_version": "quality_rules_1.0",
+          "severity": "info",
+          "table_id": "olist_products_dataset"
+        }
+      ],
+      "row_count": 32951,
+      "source_name": "olist_products_dataset",
+      "table_id": "olist_products_dataset"
+    },
+    {
+      "candidate_keys": null,
+      "column_count": 4,
+      "columns": [
+        {
+          "categorical": {
+            "cardinality": 3095,
+            "count": 3095,
+            "distinct_non_null_count": 3095,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "0015a82c2db000af6aaaf3ae2ecb0532"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "001cca7ae9ae17fb1caed9dfb1094831"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "001e6ad469a905060d959994f1b41e4f"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "002100f778ceb8431b7a1020ff7ab48f"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "003554e2dce176b5555353e4f3555ac8"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "004c9cd9d87a3c30c522c48c4fc07416"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "00720abe85ba0859807595bbf045a33b"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "00ab3eff1b5192e5f1a63bcecfee11c8"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "00d8b143d12632bad99c0ad66ad52825"
+              },
+              {
+                "count": 1,
+                "percentage": 0.03231017770597738,
+                "value": "00ee68308b45bc5e2660cd833c3f81cc"
+              }
+            ],
+            "unique_count": 3095
+          },
+          "column_id": "olist_sellers_dataset::column::0",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 0,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "identifier",
+          "source_name": "seller_id",
+          "uniqueness": {
+            "duplicated_non_null_count": 0,
+            "unique_count": 3095,
+            "uniqueness_ratio": 1.0
+          }
+        },
+        {
+          "categorical": null,
+          "column_id": "olist_sellers_dataset::column::1",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": {
+            "count": 3095,
+            "finite_count": 3095,
+            "infinite_count": 0,
+            "maximum": 99730.0,
+            "mean": 32291.059450726978,
+            "median": 14940.0,
+            "minimum": 1001.0,
+            "missing_count": 0,
+            "quantiles": {
+              "0.25": 7093.5,
+              "0.5": 14940.0,
+              "0.75": 64552.5
+            },
+            "standard_deviation": 32713.453829509002,
+            "variance": 1070170061.4554173
+          },
+          "physical_type": "int64",
+          "position": 1,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "code",
+          "source_name": "seller_zip_code_prefix",
+          "uniqueness": {
+            "duplicated_non_null_count": 849,
+            "unique_count": 2246,
+            "uniqueness_ratio": 0.725686591276252
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 611,
+            "count": 3095,
+            "distinct_non_null_count": 611,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 694,
+                "percentage": 22.423263327948302,
+                "value": "sao paulo"
+              },
+              {
+                "count": 127,
+                "percentage": 4.103392568659127,
+                "value": "curitiba"
+              },
+              {
+                "count": 96,
+                "percentage": 3.101777059773829,
+                "value": "rio de janeiro"
+              },
+              {
+                "count": 68,
+                "percentage": 2.197092084006462,
+                "value": "belo horizonte"
+              },
+              {
+                "count": 52,
+                "percentage": 1.680129240710824,
+                "value": "ribeirao preto"
+              },
+              {
+                "count": 50,
+                "percentage": 1.615508885298869,
+                "value": "guarulhos"
+              },
+              {
+                "count": 49,
+                "percentage": 1.5831987075928917,
+                "value": "ibitinga"
+              },
+              {
+                "count": 45,
+                "percentage": 1.4539579967689822,
+                "value": "santo andre"
+              },
+              {
+                "count": 41,
+                "percentage": 1.3247172859450727,
+                "value": "campinas"
+              },
+              {
+                "count": 40,
+                "percentage": 1.2924071082390953,
+                "value": "maringa"
+              }
+            ],
+            "unique_count": 611
+          },
+          "column_id": "olist_sellers_dataset::column::2",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 2,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "seller_city",
+          "uniqueness": {
+            "duplicated_non_null_count": 2484,
+            "unique_count": 611,
+            "uniqueness_ratio": 0.1974151857835218
+          }
+        },
+        {
+          "categorical": {
+            "cardinality": 23,
+            "count": 3095,
+            "distinct_non_null_count": 23,
+            "missing_count": 0,
+            "top_values": [
+              {
+                "count": 1849,
+                "percentage": 59.741518578352185,
+                "value": "SP"
+              },
+              {
+                "count": 349,
+                "percentage": 11.276252019386106,
+                "value": "PR"
+              },
+              {
+                "count": 244,
+                "percentage": 7.883683360258481,
+                "value": "MG"
+              },
+              {
+                "count": 190,
+                "percentage": 6.138933764135703,
+                "value": "SC"
+              },
+              {
+                "count": 171,
+                "percentage": 5.525040387722132,
+                "value": "RJ"
+              },
+              {
+                "count": 129,
+                "percentage": 4.168012924071082,
+                "value": "RS"
+              },
+              {
+                "count": 40,
+                "percentage": 1.2924071082390953,
+                "value": "GO"
+              },
+              {
+                "count": 30,
+                "percentage": 0.9693053311793215,
+                "value": "DF"
+              },
+              {
+                "count": 23,
+                "percentage": 0.7431340872374798,
+                "value": "ES"
+              },
+              {
+                "count": 19,
+                "percentage": 0.6138933764135702,
+                "value": "BA"
+              }
+            ],
+            "unique_count": 23
+          },
+          "column_id": "olist_sellers_dataset::column::3",
+          "datetime": null,
+          "nulls": {
+            "missing_count": 0,
+            "missing_percentage": 0.0
+          },
+          "numeric": null,
+          "physical_type": "str",
+          "position": 3,
+          "quality_findings": [],
+          "semantic_confidence": null,
+          "semantic_type": "categorical",
+          "source_name": "seller_state",
+          "uniqueness": {
+            "duplicated_non_null_count": 3072,
+            "unique_count": 23,
+            "uniqueness_ratio": 0.007431340872374798
+          }
+        }
+      ],
+      "duplicate_rows": {
+        "duplicate_row_count": 0,
+        "duplicate_row_percentage": 0.0,
+        "extra_duplicate_row_count": 0
+      },
+      "quality_findings": [],
+      "row_count": 3095,
+      "source_name": "olist_sellers_dataset",
+      "table_id": "olist_sellers_dataset"
+    }
+  ]
+}

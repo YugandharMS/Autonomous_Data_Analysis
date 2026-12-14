@@ -1,0 +1,18 @@
+{
+  "artifact_writer_version": "0.1.0",
+  "artifacts": {
+    "profiling_metadata": {
+      "format": "json",
+      "path": "profiling_metadata.json"
+    },
+    "profiling_report": {
+      "format": "json",
+      "path": "profiling_report.json"
+    }
+  },
+  "created_at": "2026-12-12T05:03:25Z",
+  "manifest_version": "1.0",
+  "profiling_schema_version": "1.0",
+  "run_id": "run_559502a0df904e9089e34052c82341cd",
+  "status": "completed"
+}

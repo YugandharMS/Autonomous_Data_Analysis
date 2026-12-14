@@ -1,0 +1,25 @@
+{
+  "created_at": "2026-12-12T04:26:01Z",
+  "error": null,
+  "interpretation_status": "completed",
+  "model": "gemini-3.5-flash-lite",
+  "profiling_status": "completed",
+  "provider": "gemini",
+  "request_diagnostics": {
+    "attempt_number": 1,
+    "elapsed_seconds": 6.841,
+    "ended_at": "2026-12-12T04:26:09.614Z",
+    "error_category": null,
+    "maximum_attempts": 3,
+    "model": "gemini-3.5-flash-lite",
+    "provider": "gemini",
+    "request_id": "f7afe8bb-6d12-4a5a-939a-3d07aca512c0",
+    "retry_occurred": false,
+    "retry_scheduled": false,
+    "started_at": "2026-12-12T04:26:02.774Z",
+    "status": "completed"
+  },
+  "run_id": "run_2786451c3d664add8c7a6429644cbe2a",
+  "status": "completed",
+  "workflow_version": "1.0"
+}
