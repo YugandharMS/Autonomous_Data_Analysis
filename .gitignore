@@ -24,6 +24,7 @@ coverage.xml
 .idea/
 
 # Local datasets and generated analytics output
+/output/
 data/input/*
 data/output/*
 !data/input/.gitkeep

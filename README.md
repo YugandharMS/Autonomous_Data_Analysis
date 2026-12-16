@@ -1,36 +1,39 @@
 # Autonomous Data Analysis
 
-Autonomous Data Analysis is a modular foundation for an AI-assisted analytics workflow. It is designed to take structured data through ingestion, deterministic profiling, analytics and modeling, quality checks, and report generation, while keeping factual data computation in reusable Python tools.
+Autonomous Data Analysis is a Python project for deterministic data profiling with an optional LLM-generated interpretation. Agent 1 is the current end-to-end workflow: it ingests structured files, profiles and validates them, detects table relationships and quality findings, saves run artifacts, and can request an evidence-grounded interpretation.
 
-## Current Status
+## Current progress
 
-The repository is currently at the Agent 1 foundation stage. The implemented ingestion and profiling layer includes:
+### Agent 1 workflow
 
-- CSV and Excel source discovery and loading
-- Numeric, categorical, and datetime statistics
-- Conservative logical type inference
-- Missingness, uniqueness, duplicate-row, and duplicate-column analysis
-- JSON-ready table and column profiles
-- A pytest-compatible Olist integration harness
+- Discovers and loads CSV, tab-separated TSV, and Excel (`.xls`, `.xlsx`, `.xlsm`) files. Directory discovery is non-recursive.
+- Profiles multiple tables with numeric, categorical, and datetime statistics, logical type inference, missingness, uniqueness, duplicate-row/column analysis, and candidate keys.
+- Detects key-based table relationships with confidence scores and deterministic data-quality findings.
+- Builds and validates a versioned profiling report. Optional cleaning can be enabled through the workflow configuration; it is disabled by default.
+- Provides a Streamlit interface for uploads, workflow progress, profile and interpretation results, findings, and JSON artifact viewing/download.
+- Displays an interactive relationship diagram generated from the profiling report. It supports panning, zooming, and selecting tables or relationships to inspect their keys, cardinality, and confidence.
+- Supports a mock LLM provider for local use and an optional Gemini provider for Markdown interpretation. Provider requests have configured timeouts and retry limits; a failed interpretation does not discard a successfully generated profile.
 
-The agent, orchestration, relationship, anomaly-detection, cleaning, reporting, and Power BI layers are scaffolded for later development and are not yet the completed end-to-end system.
+Other analytics/agent modules exist in the repository, but Agent 1 is the currently integrated profiling and interpretation workflow; the project is not yet a complete end-to-end multi-agent analytics platform.
 
-## Project Layout
+## Project layout
 
 ```text
-agents/          Planned specialized analytics agents
-config/          Project configuration space
-data/            Local datasets and generated output (ignored by Git)
-notebooks/       Exploratory notebooks
-orchestration/   Planned workflow coordination
-schemas/         Planned structured output schemas
-tests/           Foundation and future integration tests
-tools/           Reusable ingestion, statistics, and profiling tools
+agents/          Agent implementations and related components
+config/          LLM and workflow configuration
+data/            Optional local input data
+llm/             Interpretation service, contracts, and providers
+orchestration/   Agent 1 workflow coordination
+schemas/         Profiling and interpretation report contracts
+tests/           Unit and integration tests
+tools/            Data loading, profiling, relationships, quality, and artifacts
+output/          Locally generated run artifacts (ignored by Git)
+app.py           Streamlit Agent 1 interface
 ```
 
 ## Setup
 
-Use Python 3.11 or newer, create an isolated environment, and install the project dependencies:
+Use Python 3.11 or newer, create a virtual environment, and install the dependencies:
 
 ```powershell
 python -m venv .venv
@@ -38,58 +41,52 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-## Foundation Test
-
-Place the five Olist CSV files locally under `data/input/olist/`. Dataset files are intentionally excluded from version control.
-
-Run the current foundation harness with:
-
-```powershell
-python -m pytest tests/test_agent1_foundation.py -v -s
-```
-
-The harness discovers the input files, loads them through `tools.data_loader`, profiles all tables through `tools.profiler`, and checks structural output from the statistics layer without depending on business-specific column names or relationships.
-
-## Dependency Notes
-
-The current foundation requires:
-
-- `pandas` for structured data loading and processing
-- `google-genai` for the optional Gemini provider
-- `numpy` for deterministic numerical statistics
-- `pytest` for the test harness
-
-Excel support may require an appropriate Pandas engine such as `openpyxl` for `.xlsx` files or `xlrd` for supported `.xls` files.
-
-## LLM Provider Foundation
-
-The LLM provider defaults to `mock`, which runs without credentials or network access. To explicitly use Gemini, configure `LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, and `GEMINI_MODEL` in the root `.env`. OpenAI is not implemented yet.
-
-The Gemini provider is only called when application code explicitly creates it through `llm.factory` and invokes `generate`. It does not send profiling reports or make network requests during import or application startup. `LLM_TIMEOUT_SECONDS` limits an individual HTTP attempt; `LLM_TOTAL_REQUEST_TIMEOUT_SECONDS` is the monotonic wall-clock budget for the complete provider operation, including application retries and backoff. If the total setting is omitted, it defaults to `LLM_TIMEOUT_SECONDS`. `LLM_MAX_RETRIES` is the number of application retries after the initial attempt. SDK-level HTTP retries are disabled to prevent nested retry multiplication. Rate limits, timeouts, transient server responses, and network errors can be retried only while the total budget permits; authentication, invalid request, and unsupported-model errors are not retried. A provider-supplied `Retry-After` delay is honored only when it fits inside the remaining budget.
-
-The Gemini Interactions request sends the privacy-minimized interpretation context as JSON in the user input and keeps the analyst instructions separate as the system instruction. Gemini returns human-readable Markdown; Agent 1 does not request the former nested JSON response schema. The application validates that the text is non-empty and within its size limit, then wraps it in `interpretation.json` with application-generated provider, model, status, timestamp, and context-version metadata. The Streamlit UI renders the Markdown and provides the saved JSON artifact for viewing and download.
-
-The profiling report is available as `profiling_report.json`; `profiling_metadata.json` remains available for compatibility. If interpretation fails after profiling succeeds, the workflow reports `partial_success` and preserves the profiling report, manifest, metadata, and any successfully created interpretation context. It does not create `interpretation.json` unless interpretation validation succeeds. A forced process termination may prevent final workflow metadata from being written.
-
-## Agent 1 Interpretation Demo
-
-Install the dependencies, configure the mock provider or Gemini in `.env`, and start the local demonstration UI:
+## Run the application
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 streamlit run app.py
 ```
 
-Use `LLM_PROVIDER=mock` for a credential-free local demonstration. To use Gemini, set `LLM_PROVIDER=gemini`, `GEMINI_API_KEY`, and `GEMINI_MODEL`. Do not commit `.env` or credentials.
+Upload one or more related CSV, TSV, or Excel files. The app writes a separate `output/run_<id>/` directory for each run. Depending on the workflow result and configuration, artifacts can include:
 
-For a bounded local Gemini check, set `LLM_TOTAL_REQUEST_TIMEOUT_SECONDS` and `LLM_MAX_RETRIES` in the local environment, then launch:
+- `profiling_report.json` and the compatibility artifact `profiling_metadata.json`
+- `run_manifest.json`
+- `interpretation_context.json`, `interpretation.json`, and `workflow_metadata.json`
+- Optional cleaning logs and cleaned tables
 
-```powershell
-streamlit run app.py
+The UI shows the deterministic profile and relationship diagram when a report is available. If interpretation fails, the workflow reports the failure and preserves successful profiling artifacts.
+
+## LLM configuration
+
+The default `mock` provider works without credentials or network access. To use Gemini, configure the following in a local root `.env` file:
+
+```text
+LLM_PROVIDER=gemini
+GEMINI_API_KEY=your-key
+GEMINI_MODEL=your-model
 ```
 
-Upload a small CSV first and confirm the Markdown interpretation and `interpretation.json`. If Gemini rejects the request or the configured time budget expires, expect a terminal error and preserved profiling artifacts. Check workflow metadata for the sanitized error category and request timings. Test IMDb after the small CSV; test the larger multi-table Olist input last.
+Optional request controls include `LLM_TIMEOUT_SECONDS`, `LLM_TOTAL_REQUEST_TIMEOUT_SECONDS`, and `LLM_MAX_RETRIES`. Never commit `.env` files or API keys. Provider configuration and secrets are not displayed in the UI.
 
-## Data and Secrets
+Gemini is called only when an application workflow requests an interpretation; importing the application or opening the UI does not itself send provider requests. The interpretation service sends a minimized profiling context, validates the Markdown response, and saves application-generated metadata alongside it. The provider may be rate-limited or unavailable, in which case deterministic profiling results remain available.
 
-Local datasets, generated outputs, virtual environments, caches, and environment files are ignored by `.gitignore`. Do not commit credentials, API keys, private datasets, or other deployment secrets.
+## Tests
+
+Run the unit and non-dataset tests with:
+
+```powershell
+python -m pytest -q -k "not agent1_foundation_on_olist"
+```
+
+The Olist integration test requires the five Olist CSV files placed locally under `data/input/olist/`. With those files available, run it with:
+
+```powershell
+python -m pytest tests/test_agent1_foundation.py -v -s
+```
+
+Excel tests may require an appropriate Pandas engine, such as `openpyxl` for `.xlsx` files or `xlrd` for supported `.xls` files.
+
+## Generated files and Git
+
+Run outputs are stored under the repository-level `output/` directory and are ignored by `.gitignore`. This change removes previously tracked run artifacts from Git while keeping their local files intact; commit and push it to stop those artifacts from appearing in future GitHub updates. Previously committed versions remain in Git history. Newly generated reports and interpretation output stay local.
