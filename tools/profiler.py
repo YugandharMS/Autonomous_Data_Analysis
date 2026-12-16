@@ -5,12 +5,114 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
+from itertools import combinations, islice
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from .statistics import describe_series
+
+
+@dataclass(frozen=True)
+class CandidateKeyConfig:
+	"""Bounded controls for exact composite candidate-key discovery."""
+
+	max_composite_columns: int = 12
+	max_composite_candidates: int = 64
+
+	def __post_init__(self) -> None:
+		if (
+			isinstance(self.max_composite_columns, bool)
+			or not isinstance(self.max_composite_columns, int)
+			or self.max_composite_columns < 0
+		):
+			raise ValueError("max_composite_columns must be a non-negative integer")
+		if (
+			isinstance(self.max_composite_candidates, bool)
+			or not isinstance(self.max_composite_candidates, int)
+			or self.max_composite_candidates < 0
+		):
+			raise ValueError("max_composite_candidates must be a non-negative integer")
+
+
+_CANDIDATE_KEY_COMPONENT_RE = re.compile(
+	r"(?:^|[_\W])(id|uuid|identifier|key|code|number|no|ref|reference|sku)(?:$|[_\W])",
+	re.IGNORECASE,
+)
+
+
+def _candidate_keys(
+	dataframe: pd.DataFrame,
+	columns: list[dict[str, Any]],
+	config: CandidateKeyConfig,
+) -> list[dict[str, Any]]:
+	"""Find exact non-null single and bounded two-column candidate keys."""
+	row_count = len(dataframe)
+	if row_count == 0:
+		return []
+
+	keys: list[dict[str, Any]] = []
+	single_key_positions: set[int] = set()
+	for column in columns:
+		position = column["position"]
+		null_count = column["missing_count"]
+		unique_count = column["unique_count"]
+		if null_count == 0 and unique_count == row_count:
+			single_key_positions.add(position)
+			keys.append({
+				"column_positions": [position],
+				"confidence": 1.0,
+				"evidence": {
+					"key_type": "single",
+					"uniqueness_ratio": 1.0,
+					"null_count": 0,
+					"duplicate_count": 0,
+					"row_count": row_count,
+					"detection_method": "exact_non_null_uniqueness",
+				},
+			})
+
+	if config.max_composite_candidates == 0:
+		return keys
+
+	component_positions = [
+		column["position"]
+		for column in columns
+		if column["position"] not in single_key_positions
+		and column["missing_count"] == 0
+		and column["unique_count"] > 1
+		and (
+			column["semantic_type"] in {"identifier", "code"}
+			or bool(_CANDIDATE_KEY_COMPONENT_RE.search(str(column["name"])))
+		)
+	]
+	component_positions = component_positions[: config.max_composite_columns]
+	pairs = islice(
+		combinations(component_positions, 2),
+		config.max_composite_candidates,
+	)
+	for positions in pairs:
+		selected = dataframe.iloc[:, list(positions)]
+		if selected.isna().to_numpy().any():
+			continue
+		duplicate_count = int(selected.duplicated(keep="first").sum())
+		if duplicate_count:
+			continue
+		keys.append({
+			"column_positions": list(positions),
+			"confidence": 1.0,
+			"evidence": {
+				"key_type": "composite",
+				"uniqueness_ratio": 1.0,
+				"null_count": 0,
+				"duplicate_count": 0,
+				"row_count": row_count,
+				"detection_method": "exact_composite_uniqueness",
+			},
+		})
+	return keys
 
 
 def _looks_like_datetime(series: pd.Series) -> bool:
@@ -169,10 +271,18 @@ def _profile_column(column_name: Any, position: int, series: pd.Series) -> dict[
 	}
 
 
-def profile_table(table_name: str, dataframe: pd.DataFrame) -> dict[str, Any]:
+def profile_table(
+	table_name: str,
+	dataframe: pd.DataFrame,
+	*,
+	candidate_key_config: CandidateKeyConfig | None = None,
+) -> dict[str, Any]:
 	"""Return a JSON-ready deterministic profile without modifying ``dataframe``."""
 	if not isinstance(dataframe, pd.DataFrame):
 		raise TypeError("dataframe must be a pandas DataFrame")
+	if candidate_key_config is not None and not isinstance(candidate_key_config, CandidateKeyConfig):
+		raise TypeError("candidate_key_config must be a CandidateKeyConfig or None")
+	active_key_config = candidate_key_config or CandidateKeyConfig()
 	row_count, column_count = dataframe.shape
 	duplicate_row_count = int(dataframe.duplicated(keep=False).sum()) if row_count else 0
 	extra_duplicate_row_count = int(dataframe.duplicated(keep="first").sum()) if row_count else 0
@@ -204,6 +314,7 @@ def profile_table(table_name: str, dataframe: pd.DataFrame) -> dict[str, Any]:
 		"missing_value_count": missing_count,
 		"missing_value_percentage": missing_count / (row_count * column_count) * 100 if row_count and column_count else None,
 		"columns": columns,
+		"candidate_keys": _candidate_keys(dataframe, columns, active_key_config),
 		"warnings": warnings,
 	}
 
@@ -217,13 +328,21 @@ def _table_records(tables: Any) -> list[tuple[str, pd.DataFrame, dict[str, Any] 
 	raise TypeError("tables must be a mapping of names to DataFrames or a loaded source record")
 
 
-def profile_tables(tables: Mapping[str, pd.DataFrame] | Mapping[str, Any]) -> dict[str, Any]:
+def profile_tables(
+	tables: Mapping[str, pd.DataFrame] | Mapping[str, Any],
+	*,
+	candidate_key_config: CandidateKeyConfig | None = None,
+) -> dict[str, Any]:
 	"""Profile multiple tables while preserving loaded source metadata."""
 	profiles: list[dict[str, Any]] = []
 	for table_name, dataframe, source in _table_records(tables):
 		if not isinstance(dataframe, pd.DataFrame):
 			raise TypeError(f"Table '{table_name}' is not a pandas DataFrame")
-		profile = profile_table(table_name, dataframe)
+		profile = profile_table(
+			table_name,
+			dataframe,
+			candidate_key_config=candidate_key_config,
+		)
 		if source is not None:
 			profile["source"] = source
 		profiles.append(profile)

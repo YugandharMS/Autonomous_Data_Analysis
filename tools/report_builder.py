@@ -94,6 +94,39 @@ def _column_stats(column: Mapping[str, Any], table: str, pos: int) -> dict[str, 
     return result
 
 
+def _candidate_keys(
+    value: Any,
+    table: str,
+    columns: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]] | None:
+    if value is None:
+        return None
+    records = _sequence(value, f"table '{table}' candidate_keys")
+    keys: list[dict[str, Any]] = []
+    for index, record in enumerate(records):
+        label = f"table '{table}' candidate_keys[{index}]"
+        if not isinstance(record, Mapping):
+            raise TypeError(f"{label} must be a mapping")
+        positions = _sequence(
+            record.get("column_positions", []),
+            f"{label}.column_positions",
+        )
+        column_ids: list[str] = []
+        for position in positions:
+            if type(position) is not int or not 0 <= position < len(columns):
+                raise ValueError(f"{label} contains an invalid column position")
+            column_ids.append(str(columns[position]["column_id"]))
+        evidence = record.get("evidence", {})
+        if not isinstance(evidence, Mapping):
+            raise TypeError(f"{label}.evidence must be a mapping")
+        keys.append({
+            "column_ids": column_ids,
+            "confidence": record.get("confidence"),
+            "evidence": dict(evidence),
+        })
+    return keys
+
+
 def _tables(profile_result: Mapping[str, Any]) -> tuple[list[TableProfile], dict[str, TableProfile]]:
     if "tables" not in profile_result:
         raise ValueError("profile_result is missing 'tables'")
@@ -145,7 +178,11 @@ def _tables(profile_result: Mapping[str, Any]) -> tuple[list[TableProfile], dict
                 "extra_duplicate_row_count": rec.get("extra_duplicate_row_count"),
                 "duplicate_row_percentage": rec.get("duplicate_row_percentage"),
             } if "duplicate_row_count" in rec else None,
-            "candidate_keys": None,
+            "candidate_keys": _candidate_keys(
+                rec.get("candidate_keys"),
+                name,
+                mapped_cols,
+            ),
         })
         result.append(table)
         by_name[name] = table

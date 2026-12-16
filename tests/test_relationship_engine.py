@@ -144,6 +144,9 @@ def test_exact_one_to_many_relationship() -> None:
     assert ("parent", "parent_id", "child", "parent_id") in _relationship_keys(result)
     relationship = result["relationships"][0]
     assert relationship["relationship_type"] == "one_to_many"
+    assert relationship["confidence_level"] == "high"
+    assert relationship["evidence"]["classification"] == "confirmed"
+    assert relationship["evidence"]["parent_candidate_key"] is True
     assert relationship["measurement"]["child_coverage"] == 1.0
     assert relationship["measurement"]["parent_coverage"] == 1.0
 
@@ -153,13 +156,18 @@ def test_partial_overlap_is_measured_and_can_be_tuned() -> None:
         "parent": pd.DataFrame({"parent_id": [101, 102, 103, 104, 105]}),
         "child": pd.DataFrame({"parent_id": [101, 102, 103, 999, 999]}),
     }
-    config = RelationshipConfig(minimum_score=0.5, medium_confidence=0.5)
+    config = RelationshipConfig(
+        minimum_score=0.5,
+        medium_confidence=0.5,
+        minimum_likely_child_coverage=0.5,
+    )
 
     result = _infer(tables, config=config)
     assert result["relationship_count"] == 1
     measurement = result["relationships"][0]["measurement"]
     assert 0 < measurement["child_coverage"] < 1
     assert 0 < measurement["parent_coverage"] < 1
+    assert result["relationships"][0]["evidence"]["classification"] == "likely"
 
 
 def test_null_child_values_are_excluded_from_key_coverage() -> None:
@@ -190,11 +198,16 @@ def test_duplicate_parent_values_reduce_confidence() -> None:
     }
 
     clean_confidence = _infer(clean_tables)["relationships"][0]["confidence"]
-    duplicate_result = _infer(duplicate_tables)
+    duplicate_result = _infer(
+        duplicate_tables,
+        config=RelationshipConfig(enable_review_candidates=True),
+    )
     print("\n[relationship diagnostics: duplicate parent]")
     pprint(duplicate_result, sort_dicts=False, width=120)
-    duplicate_relationship = duplicate_result["relationships"][0]
-    assert duplicate_relationship["parent_table"] == "parent"
+    assert duplicate_result["relationship_count"] == 0
+    duplicate_relationship = duplicate_result["review_candidates"][0]
+    assert duplicate_relationship["evidence"]["classification"] == "possible"
+    assert duplicate_relationship["evidence"]["parent_candidate_key"] is False
     assert duplicate_relationship["confidence"] < clean_confidence
     assert duplicate_relationship["evidence"]["parent_uniqueness"] < 1.0
 
@@ -209,14 +222,19 @@ def test_shared_low_cardinality_domain_is_not_a_relationship() -> None:
     assert result["relationship_count"] == 0
 
 
-def test_different_names_can_use_strong_value_evidence() -> None:
+def test_different_names_are_not_confirmed_by_value_overlap_alone() -> None:
     tables = {
         "parent": pd.DataFrame({"source_code": [101, 102, 103, 104, 105]}),
         "child": pd.DataFrame({"external_code": [101, 101, 102, 103, 104, 105]}),
     }
 
-    result = _infer(tables)
-    assert ("parent", "source_code", "child", "external_code") in _relationship_keys(result)
+    result = _infer(
+        tables,
+        config=RelationshipConfig(enable_review_candidates=True),
+    )
+    assert result["relationships"] == []
+    assert result["review_candidates"][0]["evidence"]["classification"] == "possible"
+    assert result["review_candidates"][0]["evidence"]["naming_compatibility"] is False
 
 
 def test_incompatible_types_are_rejected() -> None:
@@ -346,6 +364,7 @@ def test_large_partial_overlap_has_reasonable_approximate_coverage() -> None:
         target_sample_distinct_values=1000,
         minimum_score=0.5,
         medium_confidence=0.5,
+        minimum_likely_child_coverage=0.5,
     )
 
     result = _infer(tables, config=config)
@@ -493,7 +512,12 @@ def test_partial_composite_overlap() -> None:
     }
     result = _infer(
         tables,
-        RelationshipConfig(enable_composite_relationships=True, minimum_score=0.5, medium_confidence=0.5),
+        RelationshipConfig(
+            enable_composite_relationships=True,
+            minimum_score=0.5,
+            medium_confidence=0.5,
+            minimum_likely_child_coverage=0.5,
+        ),
     )
 
     relationship = result["composite_relationships"][0]
@@ -1188,22 +1212,25 @@ def test_numeric_text_bridge_does_not_mutate_input_dataframes() -> None:
         pd.testing.assert_frame_equal(dataframe, original[name])
 
 
-def test_candidate_gate_preserves_low_uniqueness_strong_overlap_relationship() -> None:
+def test_non_key_low_uniqueness_overlap_is_only_a_review_candidate() -> None:
     tables = {
         "customer_master": pd.DataFrame({"master_code": [1, 1, 2, 2, 3, 4, 5]}),
         "buyer_transactions": pd.DataFrame({"reference_key": [1, 1, 2, 2, 3, 4, 5]}),
     }
     original = {name: frame.copy(deep=True) for name, frame in tables.items()}
-    config = RelationshipConfig()
+    config = RelationshipConfig(enable_review_candidates=True)
 
     first = _infer(tables, config)
     second = _infer(tables, config)
 
     assert first == second
-    assert ("customer_master", "master_code", "buyer_transactions", "reference_key") in _relationship_keys(first)
-    relationship = first["relationships"][0]
+    assert first["relationships"] == []
+    assert first["review_candidate_count"] == 1
+    relationship = first["review_candidates"][0]
     assert relationship["measurement"]["child_coverage"] == 1.0
     assert relationship["measurement"]["parent_coverage"] == 1.0
+    assert relationship["evidence"]["classification"] == "possible"
+    assert relationship["evidence"]["parent_candidate_key"] is False
     assert relationship["evidence"]["parent_uniqueness"] < config.minimum_parent_uniqueness
     assert relationship["evidence"]["name_similarity"] < config.minimum_name_similarity
 

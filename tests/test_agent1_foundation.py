@@ -55,6 +55,36 @@ def test_semantic_classification_preserves_physical_dtype_and_is_conservative() 
     assert columns["quantity"]["dtype"] == "int64"
 
 
+def test_candidate_keys_require_complete_rows_and_include_bounded_composites() -> None:
+    profiles = profile_tables({
+        "nullable": pd.DataFrame({
+            "record_id": [10, None, 30],
+        }),
+        "duplicates": pd.DataFrame({
+            "record_id": [10, 10, 30],
+        }),
+        "composite": pd.DataFrame({
+            "region_code": ["A", "A", "B", "B"],
+            "record_number": [1, 2, 1, 2],
+        }),
+    })
+
+    table_profiles = {
+        profile["table_name"]: profile for profile in profiles["tables"]
+    }
+    nullable_keys = table_profiles["nullable"]["candidate_keys"]
+    duplicate_keys = table_profiles["duplicates"]["candidate_keys"]
+    composite_keys = table_profiles["composite"]["candidate_keys"]
+
+    assert nullable_keys == []
+    assert duplicate_keys == []
+    assert any(
+        key["column_positions"] == [0, 1]
+        and key["evidence"]["key_type"] == "composite"
+        for key in composite_keys
+    )
+
+
 def test_identifier_semantics_do_not_change_relationship_detection() -> None:
     customers = pd.DataFrame({
         "customer_id": ["C001", "C002", "C003", "C004", "C005"],

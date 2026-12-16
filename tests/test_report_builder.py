@@ -37,6 +37,13 @@ def test_actual_tool_outputs_build_valid_report_and_manifest_is_private():
     assert report.schema_version == SCHEMA_VERSION
     assert report.dataset.table_count == 2
     assert report.dataset.total_rows == 14
+    parent_table = next(table for table in report.tables if table.table_id == "parents")
+    parent_keys = parent_table.candidate_keys or []
+    assert any(
+        key.column_ids == ["parents::column::0"]
+        and key.evidence["key_type"] == "single"
+        for key in parent_keys
+    )
     assert all("path" not in source.model_dump() for source in report.input.sources)
 
 

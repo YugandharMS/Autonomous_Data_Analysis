@@ -8,7 +8,7 @@ Autonomous Data Analysis is a Python project for deterministic data profiling wi
 
 - Discovers and loads CSV, tab-separated TSV, and Excel (`.xls`, `.xlsx`, `.xlsm`) files. Directory discovery is non-recursive.
 - Profiles multiple tables with numeric, categorical, and datetime statistics, logical type inference, missingness, uniqueness, duplicate-row/column analysis, and candidate keys.
-- Detects key-based table relationships with confidence scores and deterministic data-quality findings.
+- Detects key-based table relationships using complete candidate keys, compatible naming, and measured child coverage. Relationships are classified as confirmed, likely, or possible; approximate measurements are explicitly labeled and cannot be confirmed from sampling alone.
 - Builds and validates a versioned profiling report. Optional cleaning can be enabled through the workflow configuration; it is disabled by default.
 - Provides a Streamlit interface for uploads, workflow progress, profile and interpretation results, findings, and JSON artifact viewing/download.
 - Displays an interactive relationship diagram generated from the profiling report. It supports panning, zooming, and selecting tables or relationships to inspect their keys, cardinality, and confidence.

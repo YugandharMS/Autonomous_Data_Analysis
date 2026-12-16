@@ -29,6 +29,8 @@ class RelationshipConfig:
     high_confidence: float = 0.85
     medium_confidence: float = 0.72
     minimum_reportable_score: float = 0.72
+    minimum_likely_child_coverage: float = 0.80
+    minimum_confirmed_child_coverage: float = 0.99
     minimum_distinct_values: int = 2
     minimum_key_cardinality: int = 5
     minimum_overlap_count: int = 2
@@ -94,6 +96,15 @@ class RelationshipConfig:
             raise ValueError("sentinel_frequency_share_threshold must be between 0 and 1")
         if not 0 <= self.minimum_reportable_score <= 1:
             raise ValueError("minimum_reportable_score must be between 0 and 1")
+        if not (
+            0
+            <= self.minimum_likely_child_coverage
+            <= self.minimum_confirmed_child_coverage
+            <= 1
+        ):
+            raise ValueError(
+                "child coverage thresholds must be ordered between 0 and 1"
+            )
         required = {
             "name_similarity",
             "type_compatibility",
@@ -183,6 +194,8 @@ class _ValueMeasurement:
     soft_null_count: int = 0
     soft_null_share: float = 0.0
     soft_null_detection_applied: bool = False
+    duplicate_counts: Mapping[Any, int] = field(default_factory=dict)
+    sampled_value_counts: Mapping[int, int] = field(default_factory=dict)
 
 
 _IDENTIFIER_WORDS = {"id", "identifier", "key", "code"}
@@ -221,6 +234,7 @@ _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _HASH_DIGEST_BYTES = 16
 _HASH_SPACE = 1 << (_HASH_DIGEST_BYTES * 8)
 _WILSON_Z_95 = 1.959963985  # two-sided 95% Wilson score interval
+_CONFIDENCE_SCORE_PRECISION = 1e-6
 
 
 def normalize_column_name(name: Any) -> str:
@@ -570,7 +584,7 @@ def _stable_hash(key: Any) -> int:
     return int.from_bytes(digest, "big")
 
 
-def _wilson_lower_bound(successes: int, trials: int, z: float = _WILSON_Z_95) -> float:
+def _wilson_lower_bound(successes: float, trials: float, z: float = _WILSON_Z_95) -> float:
     """Conservative lower bound of a binomial proportion (Wilson score interval).
 
     Used to turn a sampled overlap proportion into a defensible *lower*
@@ -590,6 +604,39 @@ def _wilson_lower_bound(successes: int, trials: int, z: float = _WILSON_Z_95) ->
     return max(0.0, min(1.0, lower))
 
 
+def _weighted_wilson_lower_bound(
+    matched_weight: int,
+    total_weight: int,
+    weights: Iterable[int],
+) -> float:
+    """Conservative interval using the effective size of a weighted value sample."""
+    weight_values = list(weights)
+    squared_weight_sum = sum(weight * weight for weight in weight_values)
+    if total_weight <= 0 or squared_weight_sum <= 0:
+        return 0.0
+    effective_sample_size = total_weight * total_weight / squared_weight_sum
+    estimated_matches = effective_sample_size * matched_weight / total_weight
+    return _wilson_lower_bound(estimated_matches, effective_sample_size)
+
+
+def _sampled_hash_frequencies(
+    values: Iterable[Any],
+    duplicate_counts: Mapping[Any, int],
+    limit: int,
+) -> tuple[frozenset[int], dict[int, int]]:
+    """Return bounded value-hash samples and their exact row frequencies."""
+    selected = _bounded_hash_selection(values, limit)
+    frequencies: dict[int, int] = {}
+    for value in values:
+        hashed_value = _stable_hash(value)
+        if hashed_value in selected:
+            frequencies[hashed_value] = (
+                frequencies.get(hashed_value, 0)
+                + duplicate_counts.get(value, 1)
+            )
+    return selected, frequencies
+
+
 def _build_exact_measurement(
     column: _ColumnCandidate,
     series: pd.Series,
@@ -606,6 +653,7 @@ def _build_exact_measurement(
     is otherwise never consulted.
     """
     values: set[Any] = set()
+    duplicate_counts: dict[Any, int] = {}
     non_null_count = 0
     sentinel_counts: dict[Any, int] = {}
     sentinel_comparison_keys: dict[Any, Any] = {}
@@ -616,7 +664,10 @@ def _build_exact_measurement(
         non_null_count += 1
         sentinel_key = _sentinel_candidate_key(value, column)
         if sentinel_key is None:
-            values.add(key)
+            if key in values:
+                duplicate_counts[key] = duplicate_counts.get(key, 1) + 1
+            else:
+                values.add(key)
         else:
             sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
             sentinel_comparison_keys[sentinel_key] = key
@@ -630,11 +681,29 @@ def _build_exact_measurement(
     )
     if not soft_null_values:
         values.update(sentinel_comparison_keys.values())
+        for sentinel_key, comparison_key in sentinel_comparison_keys.items():
+            count = sentinel_counts[sentinel_key]
+            if count > 1:
+                duplicate_counts[comparison_key] = count
+            elif count == 1:
+                duplicate_counts.pop(comparison_key, None)
+    else:
+        excluded_sentinel_keys = {
+            sentinel_comparison_keys[sentinel_key]
+            for sentinel_key in soft_null_values
+        }
+        for key in excluded_sentinel_keys:
+            duplicate_counts.pop(key, None)
     exact_values = frozenset(values)
     if needs_hashed_values:
-        hashed_values = _bounded_hash_selection(exact_values, target_sample_distinct_values)
+        hashed_values, sampled_value_counts = _sampled_hash_frequencies(
+            exact_values,
+            duplicate_counts,
+            target_sample_distinct_values,
+        )
     else:
         hashed_values = frozenset()
+        sampled_value_counts = {}
     return _ValueMeasurement(
         mode="exact",
         distinct_count=len(exact_values),
@@ -647,6 +716,8 @@ def _build_exact_measurement(
         soft_null_count=soft_null_count,
         soft_null_share=soft_null_share,
         soft_null_detection_applied=bool(soft_null_values),
+        duplicate_counts=duplicate_counts,
+        sampled_value_counts=sampled_value_counts,
     )
 
 
@@ -691,6 +762,20 @@ def _build_approximate_measurement(
         for key in sentinel_comparison_keys.values():
             _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
     hashed_values = frozenset(value for _, value in hashed)
+    sampled_value_counts: dict[int, int] = {}
+    if hashed_values:
+        for value in series:
+            key = _comparison_key(value)
+            if key is None:
+                continue
+            sentinel_key = _sentinel_candidate_key(value, column)
+            if soft_null_values and sentinel_key in soft_null_values:
+                continue
+            hashed_key = _stable_hash(key)
+            if hashed_key in hashed_values:
+                sampled_value_counts[hashed_key] = (
+                    sampled_value_counts.get(hashed_key, 0) + 1
+                )
     effective_distinct_count = max(profiled_distinct_count - len(soft_null_values), 0)
     sampling_fraction = min(1.0, target_sample_distinct_values / max(effective_distinct_count, 1))
     return _ValueMeasurement(
@@ -705,6 +790,7 @@ def _build_approximate_measurement(
         soft_null_count=soft_null_count,
         soft_null_share=soft_null_share,
         soft_null_detection_applied=bool(soft_null_values),
+        sampled_value_counts=sampled_value_counts,
     )
 
 
@@ -716,6 +802,7 @@ def _build_exact_bridge_measurement(
     config: RelationshipConfig,
 ) -> _ValueMeasurement:
     values: set[Any] = set()
+    duplicate_counts: dict[Any, int] = {}
     non_null_count = 0
     sentinel_counts: dict[Any, int] = {}
     sentinel_keys: dict[Any, Any] = {}
@@ -726,7 +813,10 @@ def _build_exact_bridge_measurement(
         non_null_count += 1
         sentinel_key = _sentinel_candidate_key(value, column)
         if sentinel_key is None:
-            values.add(key)
+            if key in values:
+                duplicate_counts[key] = duplicate_counts.get(key, 1) + 1
+            else:
+                values.add(key)
         else:
             sentinel_counts[sentinel_key] = sentinel_counts.get(sentinel_key, 0) + 1
             sentinel_keys[sentinel_key] = key
@@ -740,23 +830,43 @@ def _build_exact_bridge_measurement(
     )
     if not soft_null_values:
         values.update(sentinel_keys.values())
+        for sentinel_key, comparison_key in sentinel_keys.items():
+            count = sentinel_counts[sentinel_key]
+            if count > 1:
+                duplicate_counts[comparison_key] = count
+            elif count == 1:
+                duplicate_counts.pop(comparison_key, None)
+    else:
+        excluded_sentinel_keys = {
+            sentinel_keys[sentinel_key]
+            for sentinel_key in soft_null_values
+        }
+        for key in excluded_sentinel_keys:
+            duplicate_counts.pop(key, None)
     exact_values = frozenset(values)
+    if needs_hashed_values:
+        hashed_values, sampled_value_counts = _sampled_hash_frequencies(
+            exact_values,
+            duplicate_counts,
+            target_sample_distinct_values,
+        )
+    else:
+        hashed_values = frozenset()
+        sampled_value_counts = {}
     return _ValueMeasurement(
         mode="exact",
         distinct_count=len(exact_values),
         non_null_count=non_null_count,
         exact_values=exact_values,
-        hashed_values=(
-            _bounded_hash_selection(exact_values, target_sample_distinct_values)
-            if needs_hashed_values
-            else frozenset()
-        ),
+        hashed_values=hashed_values,
         sample_size=len(exact_values),
         sampling_fraction=1.0,
         soft_null_values=soft_null_values,
         soft_null_count=soft_null_count,
         soft_null_share=soft_null_share,
         soft_null_detection_applied=bool(soft_null_values),
+        duplicate_counts=duplicate_counts,
+        sampled_value_counts=sampled_value_counts,
     )
 
 
@@ -794,6 +904,20 @@ def _build_approximate_bridge_measurement(
         for key in sentinel_keys.values():
             _push_bounded_hash(hashed, _stable_hash(key), target_sample_distinct_values)
     hashed_values = frozenset(value for _, value in hashed)
+    sampled_value_counts: dict[int, int] = {}
+    if hashed_values:
+        for value in series:
+            key = _numeric_text_bridge_key(value)
+            if key is None:
+                continue
+            sentinel_key = _sentinel_candidate_key(value, column)
+            if soft_null_values and sentinel_key in soft_null_values:
+                continue
+            hashed_key = _stable_hash(key)
+            if hashed_key in hashed_values:
+                sampled_value_counts[hashed_key] = (
+                    sampled_value_counts.get(hashed_key, 0) + 1
+                )
     effective_distinct_count = max(profiled_distinct_count - len(soft_null_values), 0)
     sampling_fraction = min(1.0, target_sample_distinct_values / max(effective_distinct_count, 1))
     return _ValueMeasurement(
@@ -808,6 +932,7 @@ def _build_approximate_bridge_measurement(
         soft_null_count=soft_null_count,
         soft_null_share=soft_null_share,
         soft_null_detection_applied=bool(soft_null_values),
+        sampled_value_counts=sampled_value_counts,
     )
 
 
@@ -825,14 +950,6 @@ def _bounded_hash_selection(keys: Iterable[Any], limit: int) -> frozenset[int]:
     heap: list[tuple[int, int]] = []
     for key in keys:
         _push_bounded_hash(heap, _stable_hash(key), limit)
-    return frozenset(value for _, value in heap)
-
-
-def _bounded_hash_value_selection(hashes: Iterable[int], limit: int) -> frozenset[int]:
-    """Select the N smallest already-computed hash values without rehashing."""
-    heap: list[tuple[int, int]] = []
-    for hashed_key in hashes:
-        _push_bounded_hash(heap, hashed_key, limit)
     return frozenset(value for _, value in heap)
 
 
@@ -865,6 +982,7 @@ def _build_composite_measurement(
 ) -> _ValueMeasurement:
     """Measure a two-column tuple key with exact or bounded evidence."""
     exact_values: set[Any] = set()
+    duplicate_counts: dict[Any, int] = {}
     hashed_heap: list[tuple[int, int]] = []
     non_null_count = 0
     approximate = False
@@ -874,10 +992,14 @@ def _build_composite_measurement(
             continue
         non_null_count += 1
         if not approximate:
-            exact_values.add(key)
+            if key in exact_values:
+                duplicate_counts[key] = duplicate_counts.get(key, 1) + 1
+            else:
+                exact_values.add(key)
             if len(exact_values) > config.maximum_exact_distinct_values:
                 approximate = True
                 exact_values.clear()
+                duplicate_counts.clear()
         hashed_key = _stable_hash(key)
         _push_bounded_hash(hashed_heap, hashed_key, config.target_sample_distinct_values)
 
@@ -885,6 +1007,20 @@ def _build_composite_measurement(
     if approximate:
         distinct_count = _kmv_distinct_estimate(hashed_values, len(hashed_values))
         sampling_fraction = min(1.0, config.target_sample_distinct_values / max(distinct_count, 1))
+        sampled_value_counts: dict[int, int] = {}
+        if hashed_values:
+            for row in dataframe.iloc[:, list(positions)].itertuples(
+                index=False,
+                name=None,
+            ):
+                key = _composite_key(row)
+                if key is None:
+                    continue
+                hashed_key = _stable_hash(key)
+                if hashed_key in hashed_values:
+                    sampled_value_counts[hashed_key] = (
+                        sampled_value_counts.get(hashed_key, 0) + 1
+                    )
         return _ValueMeasurement(
             mode="approximate",
             distinct_count=distinct_count,
@@ -894,19 +1030,29 @@ def _build_composite_measurement(
             sample_size=len(hashed_values),
             sampling_fraction=sampling_fraction,
             distinct_count_estimate=True,
+            sampled_value_counts=sampled_value_counts,
         )
 
     exact = frozenset(exact_values)
+    if needs_hashed_values:
+        hashed_values, sampled_value_counts = _sampled_hash_frequencies(
+            exact,
+            duplicate_counts,
+            config.target_sample_distinct_values,
+        )
+    else:
+        hashed_values = frozenset()
+        sampled_value_counts = {}
     return _ValueMeasurement(
         mode="exact",
         distinct_count=len(exact),
         non_null_count=non_null_count,
         exact_values=exact,
-        hashed_values=_bounded_hash_selection(exact, config.target_sample_distinct_values)
-        if needs_hashed_values
-        else frozenset(),
+        hashed_values=hashed_values,
         sample_size=len(exact),
         sampling_fraction=1.0,
+        duplicate_counts=duplicate_counts,
+        sampled_value_counts=sampled_value_counts,
     )
 
 
@@ -1113,6 +1259,12 @@ def _evaluate_composite_candidate(
     child_uniqueness = (
         child_values.distinct_count / child_values.non_null_count if child_values.non_null_count else 0.0
     )
+    parent_row_count = len(tables[parent.table_name])
+    parent_candidate_key = (
+        parent_values.mode == "exact"
+        and parent_values.non_null_count == parent_row_count
+        and parent_values.distinct_count == parent_row_count
+    )
     measurement["parent_uniqueness"] = max(0.0, min(1.0, parent_uniqueness))
     measurement["child_uniqueness"] = max(0.0, min(1.0, child_uniqueness))
     if _is_shared_composite_domain(parent, child, measurement, candidate.name_similarity):
@@ -1132,6 +1284,42 @@ def _evaluate_composite_candidate(
     confidence = sum(config.weights[name] * value for name, value in score_parts.items()) / sum(config.weights.values())
     if confidence < config.minimum_score:
         return None
+    exact_measurement = measurement["measurement_mode"] == "exact"
+    if (
+        not parent_candidate_key
+        or candidate.name_similarity < config.minimum_composite_group_similarity
+        or measurement["child_coverage"] < config.minimum_likely_child_coverage
+    ):
+        confidence = min(
+            confidence,
+            max(
+                0.0,
+                config.medium_confidence - _CONFIDENCE_SCORE_PRECISION,
+            ),
+        )
+        confidence_level = "low"
+        classification = "possible"
+    elif (
+        not exact_measurement
+        or measurement["child_coverage"]
+        < config.minimum_confirmed_child_coverage
+    ):
+        confidence = min(
+            confidence,
+            max(
+                0.0,
+                config.high_confidence - _CONFIDENCE_SCORE_PRECISION,
+            ),
+        )
+        confidence_level = _confidence_level(confidence, config)
+        classification = "possible" if confidence_level == "low" else "likely"
+    else:
+        confidence_level = _confidence_level(confidence, config)
+        classification = {
+            "high": "confirmed",
+            "medium": "likely",
+            "low": "possible",
+        }[confidence_level]
     original_pairs = list(zip(candidate.parent_columns, candidate.child_columns))
     if parent.table_name == candidate.parent_columns[0].table_name:
         ordered_pairs = original_pairs
@@ -1146,10 +1334,12 @@ def _evaluate_composite_candidate(
         "relationship_type": _composite_relationship_type(parent_values, child_values),
         "relationship_kind": "composite",
         "confidence": round(float(confidence), 6),
-        "confidence_level": _confidence_level(confidence, config),
+        "confidence_level": confidence_level,
         "evidence": {
+            "classification": classification,
             "composite_name_similarity": round(candidate.name_similarity, 6),
             "composite_type_compatibility": round(candidate.type_compatibility, 6),
+            "parent_candidate_key": parent_candidate_key,
             "parent_uniqueness": measurement["parent_uniqueness"],
             "child_uniqueness": measurement["child_uniqueness"],
             "column_mapping": [
@@ -1188,18 +1378,6 @@ def _infer_composite_relationships(
         )
     )
     return relationships
-
-
-def _pair_shared_hashes(
-    parent_values: _ValueMeasurement,
-    child_values: _ValueMeasurement,
-    limit: int,
-) -> frozenset[int]:
-    """Select the pair-specific top-N hash universe from bounded local sets."""
-    return _bounded_hash_value_selection(
-        (*parent_values.hashed_values, *child_values.hashed_values),
-        limit,
-    )
 
 
 def _get_or_build_measurement(
@@ -1553,8 +1731,15 @@ def _direction_score(column: _ColumnCandidate) -> tuple:
     has_id_name = _has_identifier_name(column)
     table_affinity = _table_column_affinity(column)
     all_unique = bool(column.identifier_evidence.get("non_null_values_are_unique", False))
+    complete_candidate_key = (
+        column.row_count > 0
+        and column.missing_count == 0
+        and column.unique_count == column.row_count
+        and all_unique
+    )
     uniqueness = column.uniqueness_ratio or 0.0
     return (
+        complete_candidate_key,
         has_id_name,
         table_affinity,
         all_unique,
@@ -1572,6 +1757,107 @@ def _choose_direction(left: _ColumnCandidate, right: _ColumnCandidate) -> tuple[
     if left_score >= right_score:
         return left, right
     return right, left
+
+
+def _entity_tokens(name: Any) -> set[str]:
+    tokens = set(normalize_column_name(name).split("_"))
+    return tokens - _IDENTIFIER_WORDS - {
+        "number",
+        "no",
+        "ref",
+        "reference",
+        "sku",
+    }
+
+
+def _entity_token_matches_table(token: str, table_name: str) -> bool:
+    table_tokens = set(normalize_column_name(table_name).split("_"))
+    token_forms = {token}
+    table_forms = table_tokens
+    if token.endswith("s") and len(token) > 3:
+        token_forms.add(token[:-1])
+    table_forms = set(table_tokens)
+    table_forms.update(
+        table_token[:-1]
+        for table_token in table_tokens
+        if table_token.endswith("s") and len(table_token) > 3
+    )
+    return bool(token_forms & table_forms)
+
+
+def _relationship_name_evidence(
+    parent: _ColumnCandidate,
+    child: _ColumnCandidate,
+) -> tuple[bool, bool, bool]:
+    """Return name support, entity conflict, and strong directional support."""
+    parent_normalized = normalize_column_name(parent.column_name)
+    child_normalized = normalize_column_name(child.column_name)
+    parent_name_tokens = set(parent_normalized.split("_"))
+    parent_entities = _entity_tokens(parent.column_name)
+    child_entities = _entity_tokens(child.column_name)
+    shared_entity = bool(parent_entities & child_entities)
+    parent_column_matches_parent_table = any(
+        _entity_token_matches_table(token, parent.table_name)
+        for token in parent_entities
+    )
+    parent_has_identifier_name = bool(parent_name_tokens & _TEXT_IDENTIFIER_WORDS)
+    child_points_to_parent = any(
+        _entity_token_matches_table(token, parent.table_name)
+        for token in child_entities
+    )
+    same_identifier_name = (
+        parent_normalized == child_normalized and parent_has_identifier_name
+    )
+    strong_name_support = parent_has_identifier_name and (
+        child_points_to_parent
+        or (
+            parent_column_matches_parent_table
+            and (
+                shared_entity
+                or _has_hierarchical_reference_name(child)
+            )
+        )
+    )
+    name_supported = strong_name_support or same_identifier_name
+    entity_mismatch = bool(
+        parent_entities
+        and child_entities
+        and not shared_entity
+        and not child_points_to_parent
+    )
+    return name_supported, entity_mismatch, strong_name_support
+
+
+def _is_complete_candidate_key(column: _ColumnCandidate) -> bool:
+    return bool(
+        column.row_count > 0
+        and column.missing_count == 0
+        and column.unique_count == column.row_count
+        and column.identifier_evidence.get("non_null_values_are_unique", False)
+    )
+
+
+def _choose_relationship_direction(
+    left: _ColumnCandidate,
+    right: _ColumnCandidate,
+) -> tuple[_ColumnCandidate, _ColumnCandidate]:
+    """Prefer a complete parent key and name-supported foreign-key direction."""
+    left_key = _is_complete_candidate_key(left)
+    right_key = _is_complete_candidate_key(right)
+    if left_key != right_key:
+        return (left, right) if left_key else (right, left)
+    if left_key and right_key:
+        left_support, _, _ = _relationship_name_evidence(left, right)
+        right_support, _, _ = _relationship_name_evidence(right, left)
+        if left_support != right_support:
+            return (left, right) if left_support else (right, left)
+        left_table_entities = _entity_tokens(left.table_name)
+        right_table_entities = _entity_tokens(right.table_name)
+        if left_table_entities < right_table_entities:
+            return left, right
+        if right_table_entities < left_table_entities:
+            return right, left
+    return _choose_direction(left, right)
 
 
 def _coverage(overlap_count: int, distinct_count: int) -> float:
@@ -1609,58 +1895,132 @@ def _measurement(
     config: RelationshipConfig,
 ) -> dict[str, Any]:
     if parent_values.mode == "exact" and child_values.mode == "exact":
-        # Original exact-mode behavior, unchanged: both sides were fully
-        # scanned, so overlap and coverage are exact, not estimates.
         parent_exact_values = parent_values.exact_values
         child_exact_values = child_values.exact_values
         if parent_exact_values is None or child_exact_values is None:
             raise RuntimeError("Exact measurements must contain exact distinct values")
-        overlap_count = len(parent_exact_values & child_exact_values)
+        matched_values = parent_exact_values & child_exact_values
+        overlap_count = len(matched_values)
         parent_distinct_count = parent_values.distinct_count
         child_distinct_count = child_values.distinct_count
+        matching_child_count = sum(
+            child_values.duplicate_counts.get(value, 1)
+            for value in matched_values
+        )
+        child_effective_non_null_count = (
+            child_values.non_null_count - child_values.soft_null_count
+        )
+        child_coverage = (
+            matching_child_count / child_effective_non_null_count
+            if child_effective_non_null_count
+            else 0.0
+        )
         result = {
             "overlap_count": overlap_count,
             "parent_distinct_count": parent_distinct_count,
             "child_distinct_count": child_distinct_count,
-            "child_coverage": _coverage(overlap_count, child_distinct_count),
+            "child_coverage": child_coverage,
+            "child_distinct_coverage": _coverage(
+                overlap_count,
+                child_distinct_count,
+            ),
             "parent_coverage": _coverage(overlap_count, parent_distinct_count),
             "measurement_mode": "exact",
             "measurement_note": "exact distinct-value comparison",
+            "coverage_definition": "matched non-null child rows / non-null child rows",
             "child_non_null_count": child_values.non_null_count,
             "parent_non_null_count": parent_values.non_null_count,
+            "matching_non_null_child_count": matching_child_count,
+            "child_effective_non_null_count": child_effective_non_null_count,
             "minimum_overlap_count": config.minimum_overlap_count,
         }
         result.update(
             parent_effective_non_null_count=parent_values.non_null_count - parent_values.soft_null_count,
-            child_effective_non_null_count=child_values.non_null_count - child_values.soft_null_count,
             parent_soft_nulls=_soft_null_audit(parent_values),
             child_soft_nulls=_soft_null_audit(child_values),
         )
         return result
 
-    # Approximate path: at least one side exceeded maximum_exact_distinct_values.
-    # Both sides are compared using the common deterministic hash sample so
-    # that a value present on both sides is selected or rejected consistently,
-    # even when only one side actually required sampling.
-    pair_shared_hashes = _pair_shared_hashes(
-        parent_values,
-        child_values,
-        config.target_sample_distinct_values,
-    )
-    parent_hashes = parent_values.hashed_values & pair_shared_hashes
-    child_hashes = child_values.hashed_values & pair_shared_hashes
-    sampling_fraction = min(parent_values.sampling_fraction, child_values.sampling_fraction)
+    # Use a common hash cutoff, not a bottom-N union. The union is dominated
+    # by the larger domain and can leave only overlapping child values in the
+    # denominator, falsely making child coverage approach 100%.
+    if parent_values.hashed_values and child_values.hashed_values:
+        common_cutoff = min(
+            max(parent_values.hashed_values),
+            max(child_values.hashed_values),
+        )
+        parent_hashes = frozenset(
+            value
+            for value in parent_values.hashed_values
+            if value <= common_cutoff
+        )
+        child_hashes = frozenset(
+            value
+            for value in child_values.hashed_values
+            if value <= common_cutoff
+        )
+    else:
+        parent_hashes = frozenset()
+        child_hashes = frozenset()
     sampled_overlap = len(parent_hashes & child_hashes)
     sampled_parent_count = len(parent_hashes)
     sampled_child_count = len(child_hashes)
 
-    child_coverage_estimate = _coverage(sampled_overlap, sampled_child_count)
-    parent_coverage_estimate = _coverage(sampled_overlap, sampled_parent_count)
-    # Conservative lower bounds (Wilson score interval) feed relationship
-    # scoring; the point estimates above are reported separately for
-    # auditability but are never used to decide or score a relationship.
-    child_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_child_count)
-    parent_coverage_lower = _wilson_lower_bound(sampled_overlap, sampled_parent_count)
+    matched_hashes = parent_hashes & child_hashes
+    sampled_child_weights = [
+        child_values.sampled_value_counts.get(value, 1)
+        for value in child_hashes
+    ]
+    sampled_parent_weights = [
+        parent_values.sampled_value_counts.get(value, 1)
+        for value in parent_hashes
+    ]
+    sampled_child_rows = sum(sampled_child_weights)
+    sampled_parent_rows = sum(sampled_parent_weights)
+    matching_child_rows = sum(
+        child_values.sampled_value_counts.get(value, 1)
+        for value in matched_hashes
+    )
+    matching_parent_rows = sum(
+        parent_values.sampled_value_counts.get(value, 1)
+        for value in matched_hashes
+    )
+    child_coverage_estimate = (
+        matching_child_rows / sampled_child_rows if sampled_child_rows else 0.0
+    )
+    parent_coverage_estimate = (
+        matching_parent_rows / sampled_parent_rows if sampled_parent_rows else 0.0
+    )
+    child_coverage_lower = _weighted_wilson_lower_bound(
+        matching_child_rows,
+        sampled_child_rows,
+        sampled_child_weights,
+    )
+    parent_coverage_lower = _weighted_wilson_lower_bound(
+        matching_parent_rows,
+        sampled_parent_rows,
+        sampled_parent_weights,
+    )
+    child_distinct_coverage_lower = _wilson_lower_bound(
+        sampled_overlap,
+        sampled_child_count,
+    )
+    parent_distinct_coverage_lower = _wilson_lower_bound(
+        sampled_overlap,
+        sampled_parent_count,
+    )
+    sampling_fraction = min(
+        (
+            sampled_parent_count / parent_values.distinct_count
+            if parent_values.distinct_count
+            else 0.0
+        ),
+        (
+            sampled_child_count / child_values.distinct_count
+            if child_values.distinct_count
+            else 0.0
+        ),
+    )
 
     result = {
         "overlap_count": sampled_overlap,
@@ -1668,13 +2028,19 @@ def _measurement(
         "child_distinct_count": child_values.distinct_count,
         "child_coverage": child_coverage_lower,
         "parent_coverage": parent_coverage_lower,
+        "child_distinct_coverage": child_distinct_coverage_lower,
+        "parent_distinct_coverage": parent_distinct_coverage_lower,
         "measurement_mode": "approximate",
         "measurement_note": (
-            "bounded deterministic hash sample; coverage is a conservative "
-            "lower-bound estimate, not an exact measurement"
+            "bounded deterministic hash-ranked distinct-value sample with row-frequency "
+            "weighting; coverage is an estimate, not an exact measurement"
         ),
+        "coverage_definition": "matched non-null child rows / non-null child rows",
         "child_non_null_count": child_values.non_null_count,
         "parent_non_null_count": parent_values.non_null_count,
+        "matching_non_null_child_count_estimate": matching_child_rows,
+        "sampled_child_row_count": sampled_child_rows,
+        "sampled_parent_row_count": sampled_parent_rows,
         "minimum_overlap_count": config.minimum_overlap_count,
         "sampled_parent_count": sampled_parent_count,
         "sampled_child_count": sampled_child_count,
@@ -1682,6 +2048,11 @@ def _measurement(
         "sampling_fraction": sampling_fraction,
         "child_coverage_estimate": child_coverage_estimate,
         "parent_coverage_estimate": parent_coverage_estimate,
+        "child_effective_non_null_count": (
+            child_values.non_null_count - child_values.soft_null_count
+        ),
+        "distinct_count_estimate": parent_values.distinct_count_estimate
+        or child_values.distinct_count_estimate,
     }
     result.update(
         parent_effective_non_null_count=parent_values.non_null_count - parent_values.soft_null_count,
@@ -1830,7 +2201,7 @@ def _evaluate_pair(
     bridge_measurement_cache: dict[tuple[str, int], _ValueMeasurement] | None = None,
     bridge_needs_hashed_values: bool = False,
 ) -> dict[str, Any] | None:
-    parent, child = _choose_direction(left, right)
+    parent, child = _choose_relationship_direction(left, right)
     bridge_used = config.enable_numeric_text_bridging and {parent.logical_type, child.logical_type} == {"numeric", "text"}
     if bridge_used:
         if bridge_measurement_cache is None:
@@ -1876,6 +2247,15 @@ def _evaluate_pair(
     child_coverage = measurement["child_coverage"]
     parent_coverage = measurement["parent_coverage"]
     parent_uniqueness = parent.uniqueness_ratio or 0.0
+    parent_candidate_key = _is_complete_candidate_key(parent)
+    (
+        name_supported,
+        entity_name_mismatch,
+        strong_name_support,
+    ) = _relationship_name_evidence(
+        parent,
+        child,
+    )
     child_cardinality = min(1.0, (child.unique_count / parent.unique_count) if parent.unique_count else 0.0)
     score_parts = {
         "name_similarity": name_score,
@@ -1889,6 +2269,46 @@ def _evaluate_pair(
     confidence = sum(config.weights[name] * value for name, value in score_parts.items()) / total_weight
     if confidence < config.minimum_score:
         return None
+    exact_measurement = measurement["measurement_mode"] == "exact"
+    if (
+        not parent_candidate_key
+        or not name_supported
+        or child_coverage < config.minimum_likely_child_coverage
+    ):
+        confidence = min(
+            confidence,
+            max(
+                0.0,
+                config.medium_confidence - _CONFIDENCE_SCORE_PRECISION,
+            ),
+        )
+        confidence_level = "low"
+        classification = "possible"
+    elif (
+        not strong_name_support
+        or not exact_measurement
+        or child_coverage < config.minimum_confirmed_child_coverage
+    ):
+        confidence = min(
+            confidence,
+            max(
+                0.0,
+                config.high_confidence - _CONFIDENCE_SCORE_PRECISION,
+            ),
+        )
+        confidence_level = _confidence_level(confidence, config)
+        if confidence_level == "low":
+            classification = "possible"
+        else:
+            confidence_level = "medium"
+            classification = "likely"
+    else:
+        confidence_level = _confidence_level(confidence, config)
+        classification = {
+            "high": "confirmed",
+            "medium": "likely",
+            "low": "possible",
+        }[confidence_level]
     return {
         "parent_table": parent.table_name,
         "parent_columns": [_output_value(parent.column_name)],
@@ -1896,11 +2316,16 @@ def _evaluate_pair(
         "child_columns": [_output_value(child.column_name)],
         "relationship_type": _relationship_type(parent, child),
         "confidence": round(float(confidence), 6),
-        "confidence_level": _confidence_level(confidence, config),
+        "confidence_level": confidence_level,
         "evidence": {
+            "classification": classification,
             "name_similarity": round(name_score, 6),
             "type_compatibility": round(type_score, 6),
             "numeric_text_bridge": bridge_used,
+            "naming_compatibility": name_supported,
+            "strong_naming_compatibility": strong_name_support,
+            "entity_name_mismatch": entity_name_mismatch,
+            "parent_candidate_key": parent_candidate_key,
             "parent_uniqueness": parent_uniqueness,
             "child_uniqueness": child.uniqueness_ratio,
             "parent_identifier_evidence": dict(parent.identifier_evidence),

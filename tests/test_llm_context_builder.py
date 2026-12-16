@@ -70,11 +70,11 @@ def _report(table_count: int = 1) -> ProfilingReport:
                     "physical_type": "object",
                     "semantic_type": "identifier",
                     "semantic_confidence": 0.95,
-                    "nulls": {"missing_count": 1, "missing_percentage": 8.33},
-                    "uniqueness": {"unique_count": 11, "uniqueness_ratio": 0.9167},
+                    "nulls": {"missing_count": 0, "missing_percentage": 0.0},
+                    "uniqueness": {"unique_count": 12, "uniqueness_ratio": 1.0},
                     "categorical": {
                         "count": 12,
-                        "missing_count": 1,
+                        "missing_count": 0,
                         "unique_count": 11,
                         "top_values": [
                             {"value": "individual-record-value", "count": 4, "percentage": 33.33}
@@ -135,7 +135,13 @@ def _report(table_count: int = 1) -> ProfilingReport:
                 {
                     "column_ids": [f"{table_id}::column::0"],
                     "confidence": 0.95,
-                    "evidence": {"distinct_ratio": 0.9167},
+                    "evidence": {
+                        "key_type": "single",
+                        "uniqueness_ratio": 1.0,
+                        "row_count": 12,
+                        "null_count": 0,
+                        "detection_method": "exact_non_null_uniqueness",
+                    },
                 }
             ],
             "quality_findings": [_finding()] if table_index == 0 else [],
@@ -150,6 +156,9 @@ def _report(table_count: int = 1) -> ProfilingReport:
         "confidence": 0.88,
         "confidence_level": "high",
         "evidence": {
+            "classification": "confirmed",
+            "parent_candidate_key": True,
+            "naming_compatibility": True,
             "overlap_count": 10,
             "api_key": "do-not-export",
             "nested": {
@@ -238,7 +247,10 @@ def test_preserves_semantic_types_and_aggregate_statistics() -> None:
     assert columns["amount"]["numeric"]["mean"] == 40.0
     assert columns["created_at"]["datetime"]["temporal_range_seconds"] == 950400.0
     assert context["tables"][0]["duplicate_rows"]["duplicate_row_count"] == 2
-    assert context["tables"][0]["candidate_keys"][0]["evidence"]["distinct_ratio"] == 0.9167
+    key_evidence = context["tables"][0]["candidate_keys"][0]["evidence"]
+    assert key_evidence["key_type"] == "single"
+    assert key_evidence["uniqueness_ratio"] == 1.0
+    assert key_evidence["detection_method"] == "exact_non_null_uniqueness"
 
 
 def test_preserves_quality_severity_and_relationship_information() -> None:
@@ -249,6 +261,9 @@ def test_preserves_quality_severity_and_relationship_information() -> None:
     relationship = context["relationships"][0]
     assert relationship["parent_table"] == "orders"
     assert relationship["relationship_type"] == "one_to_many"
+    assert relationship["evidence"]["classification"] == "confirmed"
+    assert relationship["evidence"]["parent_candidate_key"] is True
+    assert relationship["evidence"]["naming_compatibility"] is True
     assert relationship["measurement"]["child_coverage"] == 0.9
 
 

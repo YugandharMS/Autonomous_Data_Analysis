@@ -64,6 +64,7 @@ _SAFE_AGGREGATE_FIELDS = frozenset({
     "distinct_count_estimate",
     "distinct_ratio",
     "duplicate_column_label_count",
+    "duplicate_count",
     "duplicate_row_count",
     "duplicate_row_percentage",
     "extra_duplicate_row_count",
@@ -76,6 +77,7 @@ _SAFE_AGGREGATE_FIELDS = frozenset({
     "missing_rate",
     "name_similarity",
     "non_null_count",
+    "null_count",
     "overlap_count",
     "overlap_estimate_count",
     "parent_coverage",
@@ -93,12 +95,17 @@ _SAFE_AGGREGATE_FIELDS = frozenset({
     "type_compatibility",
     "unique_count",
     "unmatched_fraction",
+    "uniqueness_ratio",
 })
 _SAFE_BOOLEAN_FIELDS = frozenset({
     "constant",
     "detected",
     "excluded_from_measurement",
+    "entity_name_mismatch",
+    "naming_compatibility",
+    "parent_candidate_key",
     "numeric_text_bridge",
+    "strong_naming_compatibility",
 })
 _SAFE_NESTED_FIELDS = frozenset({
     "child_soft_nulls",
@@ -106,10 +113,17 @@ _SAFE_NESTED_FIELDS = frozenset({
     "score_components",
 })
 _SAFE_ENUM_VALUES = {
+    "classification": frozenset({"confirmed", "likely", "possible"}),
+    "detection_method": frozenset({
+        "exact_non_null_uniqueness",
+        "exact_composite_uniqueness",
+    }),
+    "key_type": frozenset({"single", "composite"}),
     "measurement_mode": frozenset({"exact", "approximate"}),
     "measurement_note": frozenset({
         "exact distinct-value comparison",
         "bounded deterministic hash sample; coverage is a conservative lower-bound estimate, not an exact measurement",
+        "bounded deterministic hash-ranked distinct-value sample with row-frequency weighting; coverage is an estimate, not an exact measurement",
         "integer-only numeric/text bridge comparison; leading-zero variants are normalized",
     }),
     "side": frozenset({"parent", "child"}),
