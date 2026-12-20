@@ -1,4 +1,4 @@
-"""Deterministic discovery and loading utilities for CSV and Excel sources."""
+"""Deterministic discovery and loading utilities for CSV sources."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any, Mapping
 import pandas as pd
 
 
-SUPPORTED_EXTENSIONS = {".csv", ".xls", ".xlsx", ".xlsm"}
+SUPPORTED_EXTENSIONS = {".csv"}
 
 
 def _file_size_bytes(path: Path) -> int | None:
@@ -26,7 +26,7 @@ def _source_metadata(path: Path) -> dict[str, Any]:
 		"path": str(path),
 		"filename": path.name,
 		"extension": extension,
-		"format": "csv" if extension == ".csv" else "excel",
+		"format": "csv",
 		"file_size_bytes": _file_size_bytes(path),
 	}
 
@@ -42,7 +42,10 @@ def discover_sources(input_path: str | Path) -> list[dict[str, Any]]:
 		raise FileNotFoundError(f"Input path does not exist: {path}")
 	if path.is_file():
 		if path.suffix.lower() not in SUPPORTED_EXTENSIONS:
-			raise ValueError(f"Unsupported file extension: {path.suffix or '<none>'}")
+			raise ValueError(
+			    f"Unsupported file format '{path.suffix or '<none>'}'. "
+			    "The MVP supports CSV (.csv) files only."
+			)
 		return [_source_metadata(path)]
 	if not path.is_dir():
 		raise ValueError(f"Input path is neither a file nor a directory: {path}")
@@ -104,12 +107,11 @@ def load_source(source: Mapping[str, Any] | str | Path) -> dict[str, Any]:
 		metadata["file_size_bytes"] = _file_size_bytes(path)
 	extension = metadata.get("extension", path.suffix.lower()).lower()
 	if extension not in SUPPORTED_EXTENSIONS:
-		raise ValueError(f"Unsupported file extension: {extension or '<none>'}")
+		raise ValueError(
+			f"Unsupported file format '{extension or '<none>'}'. "
+			"The MVP supports CSV (.csv) files only."
+		)
 
-	if extension == ".csv":
-		table = load_csv(path)
-		tables = {path.stem: table}
-	else:
-		loaded = load_excel(path)
-		tables = loaded if isinstance(loaded, dict) else {path.stem: loaded}
+	table = load_csv(path)
+	tables = {path.stem: table}
 	return {"source": metadata, "tables": tables}

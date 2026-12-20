@@ -19,8 +19,9 @@ from .statistics import describe_series
 class CandidateKeyConfig:
 	"""Bounded controls for exact composite candidate-key discovery."""
 
-	max_composite_columns: int = 12
+	max_composite_columns: int = 24
 	max_composite_candidates: int = 64
+	max_composite_width: int = 2
 
 	def __post_init__(self) -> None:
 		if (
@@ -35,84 +36,204 @@ class CandidateKeyConfig:
 			or self.max_composite_candidates < 0
 		):
 			raise ValueError("max_composite_candidates must be a non-negative integer")
+		if (
+			isinstance(self.max_composite_width, bool)
+			or not isinstance(self.max_composite_width, int)
+			or self.max_composite_width < 1
+			or self.max_composite_width > 2
+		):
+			raise ValueError("max_composite_width must be 1 or 2")
 
 
 _CANDIDATE_KEY_COMPONENT_RE = re.compile(
-	r"(?:^|[_\W])(id|uuid|identifier|key|code|number|no|ref|reference|sku)(?:$|[_\W])",
+	r"(?:^|[_\W])(id|uuid|identifier|key|code|number|no|ref|reference|sku|email|transaction|account)(?:$|[_\W])",
 	re.IGNORECASE,
 )
 
 
 def _candidate_keys(
+	table_name: str,
 	dataframe: pd.DataFrame,
 	columns: list[dict[str, Any]],
 	config: CandidateKeyConfig,
-) -> list[dict[str, Any]]:
-	"""Find exact non-null single and bounded two-column candidate keys."""
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+	"""Find exact keys and separate near-unique evidence without sampling."""
 	row_count = len(dataframe)
 	if row_count == 0:
-		return []
+		return [], [], {
+			"status": "no_rows",
+			"composite_analysis": "not_evaluated",
+			"exact_verification": True,
+		}
 
 	keys: list[dict[str, Any]] = []
+	near_unique: list[dict[str, Any]] = []
 	single_key_positions: set[int] = set()
 	for column in columns:
 		position = column["position"]
+		series = dataframe.iloc[:, position]
+		non_null_count = int(series.notna().sum())
 		null_count = column["missing_count"]
 		unique_count = column["unique_count"]
+		uniqueness_ratio = unique_count / non_null_count if non_null_count else 0.0
+		completeness_ratio = non_null_count / row_count if row_count else 0.0
+		duplicate_count = int(non_null_count - unique_count)
+		duplicate_group_count = int(
+			series.dropna().value_counts(dropna=True).gt(1).sum()
+		)
 		if null_count == 0 and unique_count == row_count:
 			single_key_positions.add(position)
 			keys.append({
 				"column_positions": [position],
 				"confidence": 1.0,
 				"evidence": {
+					"table_name": table_name,
 					"key_type": "single",
-					"uniqueness_ratio": 1.0,
-					"null_count": 0,
-					"duplicate_count": 0,
+					"classification": "confirmed_candidate_key",
+					"status": "confirmed",
 					"row_count": row_count,
+					"non_null_count": non_null_count,
+					"null_count": 0,
+					"distinct_key_count": unique_count,
+					"duplicate_count": 0,
+					"duplicate_group_count": duplicate_group_count,
+					"uniqueness_ratio": 1.0,
+					"completeness_ratio": 1.0,
+					"exactly_unique": True,
+					"completely_non_null": True,
 					"detection_method": "exact_non_null_uniqueness",
+					"verification_method": "pandas_exact_distinct_and_null_verification",
+					"exact_verification": True,
 				},
 			})
+		elif (
+			completeness_ratio == 1.0
+			and 0.95 <= uniqueness_ratio < 1.0
+			and duplicate_count > 0
+		):
+			name_hint = bool(_CANDIDATE_KEY_COMPONENT_RE.search(str(column["name"])))
+			semantic_hint = column["semantic_type"] in {"identifier", "code"}
+			if name_hint or semantic_hint or uniqueness_ratio >= 0.98:
+				near_unique.append({
+					"column_positions": [position],
+					"confidence": None,
+					"evidence": {
+						"table_name": table_name,
+						"key_type": "single",
+						"classification": "near_unique_identifier_candidate",
+						"status": "near_unique",
+						"row_count": row_count,
+						"non_null_count": non_null_count,
+						"null_count": null_count,
+						"distinct_key_count": unique_count,
+						"duplicate_count": duplicate_count,
+						"duplicate_group_count": duplicate_group_count,
+						"uniqueness_ratio": uniqueness_ratio,
+						"completeness_ratio": completeness_ratio,
+						"exactly_unique": False,
+						"completely_non_null": True,
+						"detection_method": "exact_cardinality_near_unique",
+						"verification_method": "pandas_exact_distinct_and_null_verification",
+						"exact_verification": True,
+					},
+				})
 
-	if config.max_composite_candidates == 0:
-		return keys
+	if config.max_composite_candidates == 0 or config.max_composite_width < 2:
+		return keys, near_unique, {
+			"status": "bounded",
+			"composite_analysis": "partially_evaluated" if config.max_composite_candidates != 0 else "not_evaluated",
+			"exact_verification": True,
+			"max_composite_width": config.max_composite_width,
+			"max_eligible_columns": config.max_composite_columns,
+			"max_composite_candidates": config.max_composite_candidates,
+		}
 
-	component_positions = [
-		column["position"]
-		for column in columns
-		if column["position"] not in single_key_positions
-		and column["missing_count"] == 0
-		and column["unique_count"] > 1
-		and (
-			column["semantic_type"] in {"identifier", "code"}
-			or bool(_CANDIDATE_KEY_COMPONENT_RE.search(str(column["name"])))
+	ranked_positions: list[tuple[float, int, dict[str, Any]]] = []
+	for column in columns:
+		position = column["position"]
+		name_hint = bool(_CANDIDATE_KEY_COMPONENT_RE.search(str(column["name"])))
+		semantic_hint = column["semantic_type"] in {"identifier", "code", "categorical"}
+		repeated = bool(column["duplicated_non_null_count"] > 0)
+		coverage = 1.0 - (column["missing_count"] / row_count if row_count else 1.0)
+		eligible = (
+			position not in single_key_positions
+			and column["missing_count"] == 0
+			and column["unique_count"] > 1
+			and not column["constant"]
+			and column["logical_type"] != "text"
+			and (name_hint or semantic_hint or repeated)
+			and coverage >= 0.95
 		)
-	]
-	component_positions = component_positions[: config.max_composite_columns]
-	pairs = islice(
-		combinations(component_positions, 2),
-		config.max_composite_candidates,
+		if eligible:
+			rank = (
+				(2.0 if semantic_hint else 0.0)
+				+ (1.5 if name_hint else 0.0)
+				+ (1.0 if repeated else 0.0)
+				+ coverage
+			)
+			ranked_positions.append((rank, position, column))
+
+	ranked_positions.sort(key=lambda item: (-item[0], item[1]))
+	component_positions = [item[1] for item in ranked_positions[: config.max_composite_columns]]
+	pairs = list(islice(combinations(component_positions, 2), config.max_composite_candidates))
+	evaluated_pairs = len(pairs)
+	total_possible_pairs = max(
+		0,
+		len(component_positions) * (len(component_positions) - 1) // 2,
 	)
+	analysis_status = "fully_evaluated" if evaluated_pairs >= total_possible_pairs else "bounded"
+	if len(ranked_positions) > config.max_composite_columns:
+		analysis_status = "bounded"
+
 	for positions in pairs:
 		selected = dataframe.iloc[:, list(positions)]
-		if selected.isna().to_numpy().any():
+		null_containing_row_count = int(selected.isna().any(axis=1).sum())
+		if null_containing_row_count:
 			continue
 		duplicate_count = int(selected.duplicated(keep="first").sum())
+		distinct_key_count = int(len(selected.drop_duplicates()))
 		if duplicate_count:
 			continue
+		duplicate_group_count = int(
+			selected[selected.duplicated(keep=False)].drop_duplicates().shape[0]
+		)
 		keys.append({
 			"column_positions": list(positions),
 			"confidence": 1.0,
 			"evidence": {
+				"table_name": table_name,
 				"key_type": "composite",
-				"uniqueness_ratio": 1.0,
-				"null_count": 0,
-				"duplicate_count": 0,
+				"classification": "confirmed_composite_candidate_key",
+				"status": "confirmed",
 				"row_count": row_count,
+				"non_null_count": row_count,
+				"null_count": null_containing_row_count,
+				"distinct_key_count": distinct_key_count,
+				"duplicate_count": duplicate_count,
+				"duplicate_group_count": duplicate_group_count,
+				"uniqueness_ratio": 1.0,
+				"completeness_ratio": 1.0,
+				"exactly_unique": True,
+				"completely_non_null": True,
 				"detection_method": "exact_composite_uniqueness",
+				"verification_method": "pandas_exact_composite_distinct_and_null_verification",
+				"exact_verification": True,
+				"minimality": "verified_no_individual_column_is_unique",
 			},
 		})
-	return keys
+
+	return keys, near_unique, {
+		"status": "bounded" if analysis_status == "bounded" else "complete",
+		"composite_analysis": analysis_status,
+		"exact_verification": True,
+		"max_composite_width": config.max_composite_width,
+		"max_eligible_columns": config.max_composite_columns,
+		"eligible_column_count": len(ranked_positions),
+		"evaluated_column_count": len(component_positions),
+		"evaluated_pair_count": evaluated_pairs,
+		"possible_pair_count": total_possible_pairs,
+		"max_composite_candidates": config.max_composite_candidates,
+	}
 
 
 def _looks_like_datetime(series: pd.Series) -> bool:
@@ -300,6 +421,12 @@ def profile_table(
 		warnings.append("table_has_zero_columns")
 	if any(column["constant"] for column in columns):
 		warnings.append("contains_constant_columns")
+	candidate_keys, near_unique_candidates, candidate_key_analysis = _candidate_keys(
+		table_name,
+		dataframe,
+		columns,
+		active_key_config,
+	)
 	return {
 		"table_name": str(table_name),
 		"row_count": row_count,
@@ -314,7 +441,9 @@ def profile_table(
 		"missing_value_count": missing_count,
 		"missing_value_percentage": missing_count / (row_count * column_count) * 100 if row_count and column_count else None,
 		"columns": columns,
-		"candidate_keys": _candidate_keys(dataframe, columns, active_key_config),
+		"candidate_keys": candidate_keys,
+		"near_unique_candidates": near_unique_candidates,
+		"candidate_key_analysis": candidate_key_analysis,
 		"warnings": warnings,
 	}
 

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+import agents.profiling_agent as profiling_agent_module
 from agents.profiling_agent import ProfilingAgent, ProfilingAgentError
 
 
@@ -71,6 +72,45 @@ def test_successful_multi_table_run_profiles_counts_and_relationship(tmp_path: P
     )
 
 
+def test_agent1_explicitly_enables_text_identifier_relationships(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    (input_dir / "customers.csv").write_text(
+        "customer_id\nC001\nC002\nC003\nC004\nC005\n",
+        encoding="utf-8",
+    )
+    (input_dir / "orders.csv").write_text(
+        "customer_id\nC001\nC001\nC002\nC003\nC004\nC005\n",
+        encoding="utf-8",
+    )
+
+    original_infer = profiling_agent_module.infer_relationships
+    observed_configs = []
+
+    def observe_config(tables, profiles, config=None):
+        observed_configs.append(config)
+        for profile in profiles["tables"]:
+            for column in profile["columns"]:
+                if column["name"] == "customer_id":
+                    column["logical_type"] = "text"
+        return original_infer(tables, profiles, config=config)
+
+    monkeypatch.setattr(profiling_agent_module, "infer_relationships", observe_config)
+    result = ProfilingAgent(output_root=tmp_path / "output").run(input_dir)
+
+    assert observed_configs
+    assert observed_configs[0].enable_identifier_like_text_relationships is True
+    assert observed_configs[0].enable_numeric_text_bridging is False
+    assert any(
+        relationship.parent_table == "customers"
+        and relationship.child_table == "orders"
+        for relationship in result["report"].relationships
+    )
+
+
 def test_single_table_run_completes_without_relationships(tmp_path: Path) -> None:
     input_file = tmp_path / "single.csv"
     input_file.write_text("item,quantity\nbook,2\npen,3\n", encoding="utf-8")
@@ -125,5 +165,11 @@ def test_nonexistent_input_raises_stage_specific_public_error(tmp_path: Path) ->
     missing_path = tmp_path / "does-not-exist.csv"
     agent = ProfilingAgent(output_root=tmp_path / "output")
 
-    with pytest.raises(ProfilingAgentError, match="input loading failed"):
+    with pytest.raises(
+        ProfilingAgentError,
+        match="Dataset validation and ingestion failed",
+    ) as exc_info:
         agent.run(missing_path)
+
+    assert "Input path does not exist" in str(exc_info.value)
+    assert isinstance(exc_info.value.__cause__, FileNotFoundError)

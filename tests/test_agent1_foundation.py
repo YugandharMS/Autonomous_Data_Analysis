@@ -14,8 +14,8 @@ import pandas as pd
 import pytest
 
 from tools.data_loader import discover_sources, load_source
-from tools.profiler import profile_tables
-from tools.relationship_engine import infer_relationships
+from tools.profiler import CandidateKeyConfig, profile_tables
+from tools.relationship_engine import RelationshipConfig, infer_relationships
 
 
 EXPECTED_SOURCE_FILENAMES = {
@@ -85,6 +85,104 @@ def test_candidate_keys_require_complete_rows_and_include_bounded_composites() -
     )
 
 
+@pytest.mark.parametrize(
+    ("column_name", "values"),
+    [
+        ("integer_id", [1, 2, 3]),
+        ("email", ["a@example.com", "b@example.com", "c@example.com"]),
+        ("code", ["001", "002", "003"]),
+    ],
+)
+def test_confirmed_single_column_candidate_keys(column_name: str, values: list[Any]) -> None:
+    profiles = profile_tables({"records": pd.DataFrame({column_name: values})})
+    keys = profiles["tables"][0]["candidate_keys"]
+    assert len(keys) == 1
+    assert keys[0]["evidence"]["exact_verification"] is True
+    assert keys[0]["evidence"]["completely_non_null"] is True
+    assert keys[0]["evidence"]["exactly_unique"] is True
+
+
+@pytest.mark.parametrize(
+    ("values"),
+    [
+        ([1, 1, 2]),
+        ([1, None, 2]),
+        ([7, 7, 7]),
+    ],
+)
+def test_duplicate_null_or_constant_columns_are_not_candidate_keys(values: list[Any]) -> None:
+    profiles = profile_tables({"records": pd.DataFrame({"record_id": values})})
+    assert profiles["tables"][0]["candidate_keys"] == []
+
+
+def test_empty_and_single_row_tables_handle_candidate_keys_safely() -> None:
+    empty = profile_tables({"empty": pd.DataFrame({"id": pd.Series(dtype="int64")})})
+    single = profile_tables({"single": pd.DataFrame({"id": [42]})})
+    assert empty["tables"][0]["candidate_keys"] == []
+    assert empty["tables"][0]["candidate_key_analysis"]["status"] == "no_rows"
+    assert single["tables"][0]["candidate_keys"][0]["evidence"]["row_count"] == 1
+
+
+def test_near_unique_column_is_reported_separately_from_confirmed_keys() -> None:
+    values = [f"TX-{index:04d}" for index in range(1000)]
+    values[-1] = "TX-0998"
+    profiles = profile_tables({"transactions": pd.DataFrame({"transaction_reference": values})})
+    table = profiles["tables"][0]
+    assert table["candidate_keys"] == []
+    assert len(table["near_unique_candidates"]) == 1
+    evidence = table["near_unique_candidates"][0]["evidence"]
+    assert evidence["status"] == "near_unique"
+    assert evidence["classification"] == "near_unique_identifier_candidate"
+    assert evidence["duplicate_count"] == 1
+
+
+def test_composite_candidate_evidence_rejects_null_and_duplicate_combinations() -> None:
+    profiles = profile_tables({
+        "with_null": pd.DataFrame({
+            "order_id": [101, 101, None],
+            "product_id": [5, 5, 8],
+        }),
+        "duplicate": pd.DataFrame({
+            "order_id": [101, 101, 102],
+            "product_id": [5, 5, 5],
+        }),
+    })
+    assert profiles["tables"][0]["candidate_keys"] == []
+    assert profiles["tables"][1]["candidate_keys"] == []
+
+
+def test_composite_candidate_respects_bounds_and_determinism() -> None:
+    bounded = profile_tables(
+        {
+            "records": pd.DataFrame({
+                "order_id": [101, 101, 102, 102],
+                "product_id": [5, 8, 5, 8],
+            }),
+        },
+        candidate_key_config=CandidateKeyConfig(
+            max_composite_columns=1,
+            max_composite_candidates=0,
+            max_composite_width=2,
+        ),
+    )
+    assert bounded["tables"][0]["candidate_keys"] == []
+    assert bounded["tables"][0]["candidate_key_analysis"]["composite_analysis"] != "fully_evaluated"
+
+    first = profile_tables({
+        "records": pd.DataFrame({
+            "order_id": [101, 101, 102, 102],
+            "product_id": [5, 8, 5, 8],
+        }),
+    })
+    second = profile_tables({
+        "records": pd.DataFrame({
+            "order_id": [101, 101, 102, 102],
+            "product_id": [5, 8, 5, 8],
+        }),
+    })
+    assert first == second
+
+
 def test_identifier_semantics_do_not_change_relationship_detection() -> None:
     customers = pd.DataFrame({
         "customer_id": ["C001", "C002", "C003", "C004", "C005"],
@@ -99,6 +197,7 @@ def test_identifier_semantics_do_not_change_relationship_detection() -> None:
     relationships = infer_relationships(
         {"customers": customers, "orders": orders},
         profiles,
+        config=RelationshipConfig(enable_identifier_like_text_relationships=True),
     )
     assert any(
         relationship["parent_table"] == "customers"
@@ -118,22 +217,12 @@ def test_csv_source_metadata_contains_physical_file_size(tmp_path: Path) -> None
     assert loaded["source"]["file_size_bytes"] == source_path.stat().st_size
 
 
-def test_excel_source_metadata_uses_one_workbook_size_for_multiple_sheets(tmp_path: Path) -> None:
-    pytest.importorskip(
-        "openpyxl",
-        reason="Excel workbook test requires the optional openpyxl engine",
-    )
+def test_excel_workbooks_are_rejected_as_unsupported(tmp_path: Path) -> None:
     source_path = tmp_path / "records.xlsx"
-    with pd.ExcelWriter(source_path) as writer:
-        pd.DataFrame({"id": [1]}).to_excel(writer, sheet_name="first", index=False)
-        pd.DataFrame({"id": [2]}).to_excel(writer, sheet_name="second", index=False)
+    source_path.write_bytes(b"not a csv")
 
-    discovered = discover_sources(source_path)
-    loaded = load_source(discovered[0])
-
-    assert len(discovered) == 1
-    assert loaded["source"]["file_size_bytes"] == source_path.stat().st_size
-    assert set(loaded["tables"]) == {"first", "second"}
+    with pytest.raises(ValueError, match="CSV"):
+        discover_sources(source_path)
 
 
 def test_file_size_lookup_failure_is_non_fatal(monkeypatch, tmp_path: Path) -> None:

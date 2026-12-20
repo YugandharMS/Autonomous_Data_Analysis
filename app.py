@@ -24,8 +24,8 @@ st.set_page_config(
     page_title="Agent 1 Data Profiling & Interpretation",
     layout="wide",
 )
-st.title("Agent 1: Profiling and LLM Interpretation")
-st.caption("Upload supported data, run deterministic profiling, and inspect the evidence-based interpretation.")
+st.title("Agent 1: CSV Profiling and LLM Interpretation")
+st.caption("Supported format: CSV (.csv). Upload one or more CSV files for data profiling and relationship discovery.")
 
 with st.sidebar:
     st.header("Configuration")
@@ -45,19 +45,34 @@ with st.sidebar:
     st.caption("API keys and other secrets are never displayed.")
 
 uploaded_files = st.file_uploader(
-    "Upload CSV or Excel datasets",
-    type=["csv", "xls", "xlsx", "xlsm"],
+    "Upload CSV datasets",
+    type=["csv"],
     accept_multiple_files=True,
+    help="Only CSV (.csv) files are supported in this MVP. Excel and other formats are not processed.",
 )
 
 if uploaded_files:
+    unsupported_uploads = [
+        uploaded
+        for uploaded in uploaded_files
+        if Path(uploaded.name).suffix.lower() != ".csv"
+    ]
+    for uploaded in unsupported_uploads:
+        st.error(
+            f"Unsupported file '{uploaded.name}'. The MVP supports CSV (.csv) files only; "
+            "Excel and other formats are not supported."
+        )
     for uploaded in uploaded_files:
         st.write(f"{uploaded.name} ({uploaded.size:,} bytes)")
 
+unsupported_selected = bool(
+    uploaded_files
+    and any(Path(uploaded.name).suffix.lower() != ".csv" for uploaded in uploaded_files)
+)
 run_button = st.button(
     "Run Agent 1 workflow",
     type="primary",
-    disabled=not uploaded_files,
+    disabled=not uploaded_files or unsupported_selected,
 )
 
 def _json_artifact(path: str | None) -> dict:

@@ -187,12 +187,17 @@ class ProfilingAgent:
             tables,
             stage_callback=stage_callback,
         )
+        active_relationship_config = (
+            RelationshipConfig(enable_identifier_like_text_relationships=True)
+            if relationship_config is None
+            else relationship_config
+        )
         relationships = self._run_stage(
             "Relationship detection",
             infer_relationships,
             tables,
             profiles,
-            config=relationship_config,
+            config=active_relationship_config,
             stage_callback=stage_callback,
         )
         quality = self._run_stage(

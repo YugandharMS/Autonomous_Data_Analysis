@@ -12,7 +12,7 @@ Responsibilities:
 - Support reliable serialization for downstream agents.
 
 This module must not:
-- Load CSV or Excel files.
+- Load CSV files.
 - Calculate profiling statistics.
 - Modify DataFrames or perform cleaning.
 - Discover relationships.
@@ -430,7 +430,9 @@ class TableProfile(BaseModel):
     column_count: StrictInt = Field(..., ge=0)
     columns: List[ColumnProfile] = Field(default_factory=list)
     duplicate_rows: Optional[DuplicateRowStatistics] = None
-    candidate_keys: Optional[List[CandidateKey]] = None
+    candidate_keys: Optional[List[CandidateKey]] = Field(default_factory=list)
+    near_unique_candidates: Optional[List[CandidateKey]] = Field(default_factory=list)
+    candidate_key_analysis: Dict[str, Any] = Field(default_factory=dict)
     quality_findings: List[QualityFinding] = Field(
         default_factory=list,
         description="Full quality findings scoped to this table.",
@@ -468,13 +470,16 @@ class TableProfile(BaseModel):
 
     @model_validator(mode="after")
     def _validate_candidate_key_refs(self) -> "TableProfile":
-        if self.candidate_keys:
-            col_ids = {c.column_id for c in self.columns}
-            for idx, key in enumerate(self.candidate_keys):
+        col_ids = {c.column_id for c in self.columns}
+        for key_group_name, keys in (
+            ("candidate_keys", self.candidate_keys or []),
+            ("near_unique_candidates", self.near_unique_candidates or []),
+        ):
+            for idx, key in enumerate(keys):
                 for cid in key.column_ids:
                     if cid not in col_ids:
                         raise ValueError(
-                            f"candidate_keys[{idx}] references unknown "
+                            f"{key_group_name}[{idx}] references unknown "
                             f"column_id '{cid}' in table '{self.table_id}'"
                         )
         return self

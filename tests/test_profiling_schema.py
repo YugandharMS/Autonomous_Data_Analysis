@@ -985,7 +985,7 @@ class TestOptionalAndEmpty:
 
     def test_no_candidate_keys(self):
         t = TableProfile(**_table())
-        assert t.candidate_keys is None
+        assert t.candidate_keys == []
 
     def test_optional_numeric_stats(self):
         c = ColumnProfile(**_col("c1", "name", 0, "object", num=False))

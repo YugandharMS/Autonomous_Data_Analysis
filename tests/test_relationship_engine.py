@@ -686,6 +686,19 @@ def test_category_self_reference_is_domain_independent() -> None:
     assert ("categories", "category_id", "categories", "parent_category_id") in _self_relationship_keys(result)
 
 
+@pytest.mark.parametrize(
+    ("singular", "plural"),
+    [
+        ("employee", "employees"),
+        ("category", "categories"),
+        ("company", "companies"),
+    ],
+)
+def test_entity_token_matches_common_plural_table_names(singular: str, plural: str) -> None:
+    assert relationship_engine._entity_token_matches_table(singular, plural)
+    assert relationship_engine._entity_token_matches_table(plural, singular)
+
+
 def test_self_reference_repeated_child_values_and_nulls() -> None:
     tables = {
         "employees": pd.DataFrame(
@@ -1310,12 +1323,13 @@ def test_normal_zero_and_quantity_zero_are_not_automatically_sentinels() -> None
     assert identifier_result["relationships"][0]["measurement"]["parent_soft_nulls"]["detected"] is False
     assert identifier_result["relationships"][0]["measurement"]["child_soft_nulls"]["detected"] is False
 
-    quantity_tables = {
-        "first": pd.DataFrame({"quantity": [0, 1, 2, 3, 4]}),
-        "second": pd.DataFrame({"quantity": [0, 1, 2, 3, 4]}),
-    }
-    quantity_result = _infer(quantity_tables)
-    assert quantity_result["relationships"][0]["measurement"]["parent_soft_nulls"]["detected"] is False
+    identifier_inventory = relationship_engine._build_inventory(profile_tables(identifier_tables))
+    parent_id = next(column for column in identifier_inventory if column.column_name == "parent_id")
+    quantity_tables = {"quantities": pd.DataFrame({"quantity": [0, 1, 2, 3, 4]})}
+    quantity_inventory = relationship_engine._build_inventory(profile_tables(quantity_tables))
+    quantity = quantity_inventory[0]
+    assert relationship_engine._sentinel_candidate_key(0, parent_id) == 0
+    assert relationship_engine._sentinel_candidate_key(0, quantity) is None
 
 
 def test_text_placeholder_in_identifier_column_is_soft_null() -> None:

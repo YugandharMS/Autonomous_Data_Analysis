@@ -100,7 +100,7 @@ def _candidate_keys(
     columns: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]] | None:
     if value is None:
-        return None
+        return []
     records = _sequence(value, f"table '{table}' candidate_keys")
     keys: list[dict[str, Any]] = []
     for index, record in enumerate(records):
@@ -179,10 +179,16 @@ def _tables(profile_result: Mapping[str, Any]) -> tuple[list[TableProfile], dict
                 "duplicate_row_percentage": rec.get("duplicate_row_percentage"),
             } if "duplicate_row_count" in rec else None,
             "candidate_keys": _candidate_keys(
-                rec.get("candidate_keys"),
+                rec.get("candidate_keys", []),
                 name,
                 mapped_cols,
             ),
+            "near_unique_candidates": _candidate_keys(
+                rec.get("near_unique_candidates", []),
+                name,
+                mapped_cols,
+            ),
+            "candidate_key_analysis": dict(rec.get("candidate_key_analysis", {})),
         })
         result.append(table)
         by_name[name] = table

@@ -1770,18 +1770,22 @@ def _entity_tokens(name: Any) -> set[str]:
     }
 
 
+def _entity_token_forms(token: str) -> set[str]:
+    """Return exact and conservative common plural forms for one token."""
+    forms = {token}
+    if len(token) > 4 and token.endswith("ies"):
+        forms.add(f"{token[:-3]}y")
+    elif len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+        forms.add(token[:-1])
+    return forms
+
+
 def _entity_token_matches_table(token: str, table_name: str) -> bool:
     table_tokens = set(normalize_column_name(table_name).split("_"))
-    token_forms = {token}
-    table_forms = table_tokens
-    if token.endswith("s") and len(token) > 3:
-        token_forms.add(token[:-1])
-    table_forms = set(table_tokens)
-    table_forms.update(
-        table_token[:-1]
-        for table_token in table_tokens
-        if table_token.endswith("s") and len(table_token) > 3
-    )
+    if token in table_tokens:
+        return True
+    token_forms = _entity_token_forms(token)
+    table_forms = set().union(*(_entity_token_forms(item) for item in table_tokens))
     return bool(token_forms & table_forms)
 
 
@@ -1795,7 +1799,11 @@ def _relationship_name_evidence(
     parent_name_tokens = set(parent_normalized.split("_"))
     parent_entities = _entity_tokens(parent.column_name)
     child_entities = _entity_tokens(child.column_name)
-    shared_entity = bool(parent_entities & child_entities)
+    shared_entity = any(
+        _entity_token_forms(parent_token) & _entity_token_forms(child_token)
+        for parent_token in parent_entities
+        for child_token in child_entities
+    )
     parent_column_matches_parent_table = any(
         _entity_token_matches_table(token, parent.table_name)
         for token in parent_entities

@@ -413,6 +413,17 @@ def build_interpretation_context(
                 "confidence": key.confidence,
                 "evidence": evidence if isinstance(evidence, dict) else {},
             })
+        near_unique_candidates = []
+        for key in table.near_unique_candidates or []:
+            evidence = _sanitize_aggregate(key.evidence)
+            near_unique_candidates.append({
+                "column_ids": [
+                    _sanitize_structural_id(column_id)
+                    for column_id in key.column_ids
+                ],
+                "confidence": key.confidence,
+                "evidence": evidence if isinstance(evidence, dict) else {},
+            })
         table_payloads.append({
             "table_id": safe_table_id,
             "table_name": _sanitize_metadata_text(
@@ -428,6 +439,8 @@ def build_interpretation_context(
                 else None
             ),
             "candidate_keys": candidate_keys,
+            "near_unique_candidates": near_unique_candidates,
+            "candidate_key_analysis": _sanitize_aggregate(table.candidate_key_analysis),
             "quality_finding_ids": [
                 _sanitize_structural_id(finding.finding_id)
                 for finding in table.quality_findings
