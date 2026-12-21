@@ -85,7 +85,7 @@ The Olist integration test requires the five Olist CSV files placed locally unde
 python -m pytest tests/test_agent1_foundation.py -v -s
 ```
 
-Excel tests may require an appropriate Pandas engine, such as `openpyxl` for `.xlsx` files or `xlrd` for supported `.xls` files.
+The requirements include `openpyxl` for `.xlsx`/`.xlsm` files and `xlrd` for `.xls` files.
 
 ## Generated files and Git
 
