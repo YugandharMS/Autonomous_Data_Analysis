@@ -142,6 +142,17 @@ def test_artifacts_are_valid_json_with_matching_run_ids_and_relative_paths(tmp_p
     assert Path(result["artifacts"]["profiling_metadata"]).is_file()
     assert Path(result["artifacts"]["run_manifest"]).is_file()
     assert manifest["artifacts"]["profiling_metadata"]["path"] == "profiling_metadata.json"
+    prepared_manifest = json.loads(
+        (run_directory / "prepared_data_manifest.json").read_text(encoding="utf-8")
+    )
+    assert prepared_manifest["run_id"] == result["run_id"]
+    assert prepared_manifest["status"] == "completed"
+    assert set(prepared_manifest["tables"]) == {"input"}
+    prepared_table = prepared_manifest["tables"]["input"]
+    assert prepared_table["row_count"] == 2
+    assert prepared_table["column_count"] == 2
+    assert (run_directory / prepared_table["path"]).is_file()
+    assert (run_directory / "prepared_profile.json").is_file()
     for artifact in manifest["artifacts"].values():
         entries = (artifact,) if "path" in artifact else artifact.values()
         for entry in entries:

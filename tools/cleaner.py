@@ -27,6 +27,33 @@ class CleaningConfig:
                 raise ValueError(f"{field.name} must be a boolean")
 
 
+@dataclass(frozen=True)
+class PreparedDataConfig:
+    """Explicit immutable policy for prepared-data persistence."""
+
+    trim_string_whitespace: bool = True
+    convert_empty_strings_to_missing: bool = True
+    parse_datetime_columns: bool = True
+    normalize_column_names: bool = False
+    drop_exact_duplicate_rows: bool = False
+    export_prepared_csv: bool = False
+
+    def __post_init__(self) -> None:
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if not isinstance(value, bool):
+                raise ValueError(f"{field.name} must be a boolean")
+
+    def legacy_cleaning_config(self) -> "CleaningConfig":
+        return CleaningConfig(
+            trim_string_whitespace=self.trim_string_whitespace,
+            convert_empty_strings_to_missing=self.convert_empty_strings_to_missing,
+            parse_datetime_columns=self.parse_datetime_columns,
+            normalize_column_names=self.normalize_column_names,
+            drop_exact_duplicate_rows=self.drop_exact_duplicate_rows,
+        )
+
+
 _EVENT_FIELDS = {
     "event_id", "table_name", "operation", "status", "column_position",
     "original_column_name", "result_column_name", "affected_cells",
@@ -187,14 +214,20 @@ def _normalized_columns(columns: pd.Index) -> list[str]:
 
 def clean_tables(
     tables: Mapping[str, pd.DataFrame],
-    config: CleaningConfig | None = None,
+    config: CleaningConfig | PreparedDataConfig | None = None,
+    semantic_profiles: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return independently copied tables and an auditable transformation log."""
     if not isinstance(tables, Mapping):
         raise TypeError("tables must be a mapping of table names to pandas DataFrames")
-    cleaning_config = CleaningConfig() if config is None else config
-    if not isinstance(cleaning_config, CleaningConfig):
-        raise TypeError("config must be a CleaningConfig or None")
+    if config is None:
+        cleaning_config = CleaningConfig()
+    elif isinstance(config, PreparedDataConfig):
+        cleaning_config = config.legacy_cleaning_config()
+    elif isinstance(config, CleaningConfig):
+        cleaning_config = config
+    else:
+        raise TypeError("config must be a CleaningConfig, PreparedDataConfig, or None")
     for table_name, frame in tables.items():
         if not isinstance(table_name, str) or not table_name.strip():
             raise ValueError("table names must be non-empty strings")
@@ -254,10 +287,28 @@ def clean_tables(
                         result_column_name=frame.columns[position], affected_cells=changed)
 
         if cleaning_config.parse_datetime_columns:
+            profile_columns: dict[int, Mapping[str, Any]] = {}
+            if isinstance(semantic_profiles, Mapping):
+                profile_tables = semantic_profiles.get("tables", []) if isinstance(semantic_profiles, Mapping) else []
+                if isinstance(profile_tables, list):
+                    profile = next(
+                        (
+                            item for item in profile_tables
+                            if isinstance(item, Mapping)
+                            and str(item.get("table_name")) == table_name
+                        ),
+                        None,
+                    )
+                    if profile is not None:
+                        for item in profile.get("columns", []):
+                            if isinstance(item, Mapping) and isinstance(item.get("position"), int):
+                                profile_columns[int(item["position"])] = item
             for position in range(frame.shape[1]):
                 label = frame.columns[position]
                 column = frame.iloc[:, position]
-                if pd.api.types.is_datetime64_any_dtype(column.dtype) or not _datetime_candidate(label):
+                semantic = profile_columns.get(position, {}).get("semantic_type")
+                candidate = _datetime_candidate(label) or semantic == "datetime"
+                if pd.api.types.is_datetime64_any_dtype(column.dtype) or not candidate:
                     continue
                 values = column.tolist()
                 converted, reason = _parse_datetime_values(values)

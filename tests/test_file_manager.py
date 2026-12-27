@@ -227,6 +227,43 @@ def test_dataframe_csv_empty_duplicate_columns_and_encoding(manager, run_dir):
     assert latin.read_bytes().endswith(b"caf\xe9\n")
 
 
+def test_dataframe_parquet_round_trip_nullable_empty_and_no_index(manager, run_dir):
+    frame = pd.DataFrame({
+        "id": pd.Series([1, 2], dtype="Int64"),
+        "active": pd.Series([True, False], dtype="boolean"),
+        "created_at": pd.Series(
+            [pd.Timestamp("2024-01-01T00:00:00Z"), pd.Timestamp("2024-01-02T00:00:00Z")],
+            dtype="datetime64[ns, UTC]",
+        ),
+        "name": pd.Series(["a", None], dtype="string"),
+    }, index=[10, 20])
+    path = manager.write_dataframe_parquet(run_dir, "prepared_data/table_0001.parquet", frame)
+    read_back = pd.read_parquet(path, engine="pyarrow")
+
+    assert read_back.index.tolist() == [0, 1]
+    assert read_back.columns.tolist() == ["id", "active", "created_at", "name"]
+    assert read_back["id"].tolist() == [1, 2]
+    assert pd.isna(read_back.loc[1, "name"])
+
+    empty = pd.DataFrame(columns=["id", "name"])
+    empty["id"] = empty["id"].astype("Int64")
+    empty["name"] = empty["name"].astype("string")
+    empty_path = manager.write_dataframe_parquet(run_dir, "prepared_data/empty.parquet", empty)
+    empty_back = pd.read_parquet(empty_path, engine="pyarrow")
+    assert empty_back.shape == (0, 2)
+    assert str(empty_back["id"].dtype) == "Int64"
+    assert str(empty_back["name"].dtype) == "string"
+
+
+def test_dataframe_parquet_rejects_mixed_object_and_duplicate_names(manager, run_dir):
+    mixed = pd.DataFrame({"value": pd.Series([1, "two"], dtype="object")})
+    with pytest.raises(ValueError, match="mixed object column"):
+        manager.write_dataframe_parquet(run_dir, "bad-mixed.parquet", mixed)
+    duplicate = pd.DataFrame([[1, 2]], columns=["x", "x"])
+    with pytest.raises(ValueError, match="unique"):
+        manager.write_dataframe_parquet(run_dir, "bad-duplicate.parquet", duplicate)
+
+
 def test_dataframe_csv_type_encoding_and_overwrite(manager, run_dir):
     with pytest.raises(TypeError, match="DataFrame"):
         manager.write_dataframe_csv(run_dir, "x.csv", [])

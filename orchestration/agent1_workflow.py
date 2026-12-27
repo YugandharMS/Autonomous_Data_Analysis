@@ -34,6 +34,7 @@ from llm.interpretation_service import InterpretationExecutionResult, Interpreta
 from llm.providers.base import LLMProvider
 from schemas.profiling_schema import ProfilingReport
 from tools.artifact_writer import write_llm_interpretation_artifacts
+from tools.cleaner import CleaningConfig, PreparedDataConfig
 
 
 logger = logging.getLogger(__name__)
@@ -125,6 +126,8 @@ class Agent1InterpretationWorkflow:
         input_path: str | Path,
         *,
         run_id: str | None = None,
+        cleaning_config: CleaningConfig | None = None,
+        preparation_config: PreparedDataConfig | None = None,
         stage_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         active_run_id = run_id or f"run_{uuid4().hex}"
@@ -132,6 +135,8 @@ class Agent1InterpretationWorkflow:
             return self._run_impl(
                 input_path,
                 run_id=active_run_id,
+                cleaning_config=cleaning_config,
+                preparation_config=preparation_config,
                 stage_callback=stage_callback,
             )
         except Exception as exc:
@@ -220,6 +225,8 @@ class Agent1InterpretationWorkflow:
         input_path: str | Path,
         *,
         run_id: str | None = None,
+        cleaning_config: CleaningConfig | None = None,
+        preparation_config: PreparedDataConfig | None = None,
         stage_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
         active_run_id = run_id or f"run_{uuid4().hex}"
@@ -252,6 +259,8 @@ class Agent1InterpretationWorkflow:
             profiling_result = profiling_agent.run(
                 input_path,
                 run_id=active_run_id,
+                cleaning_config=cleaning_config,
+                preparation_config=preparation_config,
                 stage_callback=notify_stage,
             )
             report = profiling_result["report"]

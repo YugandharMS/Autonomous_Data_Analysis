@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import hashlib
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 from pydantic import ValidationError
 
 from schemas.profiling_schema import CleaningResult, ProfilingReport
+from schemas.prepared_data_schema import PreparedDataManifest
 from tools.file_manager import FileManager
 
 
@@ -83,6 +86,31 @@ def _write_failure(
     return ArtifactWriterError(f"Failed to {operation} for run_id '{run_id}'{location}{completed}: {exc}")
 
 
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while True:
+            chunk = stream.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _raw_column_metadata(report: ProfilingReport, table_name: str) -> dict[str, dict[str, Any]]:
+    table = next((item for item in report.tables if item.table_id == table_name), None)
+    if table is None:
+        return {}
+    return {
+        str(column.position): {
+            "source_column_id": column.column_id,
+            "semantic_type": column.semantic_type,
+            "original_name": column.source_name,
+        }
+        for column in table.columns
+    }
+
+
 def write_profiling_artifacts(
     report: ProfilingReport,
     *,
@@ -90,6 +118,9 @@ def write_profiling_artifacts(
     file_manager: Any,
     cleaned_tables: Mapping[str, Any] | None = None,
     cleaning_result: Mapping[str, Any] | None = None,
+    prepared_tables: Mapping[str, Any] | None = None,
+    prepared_profile: Mapping[str, Any] | None = None,
+    preparation_config: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write a report run, optional cleaning outputs, then its completion manifest."""
     if not isinstance(report, ProfilingReport):
@@ -102,7 +133,7 @@ def write_profiling_artifacts(
         raise ValueError(f"run_id '{run_id}' does not match report.run_id '{report.run_id}'")
     if not isinstance(file_manager, FileManager):
         raise TypeError("file_manager must be a FileManager instance")
-    for method in ("create_run_directory", "write_json", "write_dataframe_csv"):
+    for method in ("create_run_directory", "write_json", "write_dataframe_csv", "write_dataframe_parquet"):
         if not callable(getattr(file_manager, method, None)):
             raise TypeError(f"file_manager must provide callable '{method}'")
 
@@ -136,6 +167,8 @@ def write_profiling_artifacts(
             raise ValueError("cleaning_result conflicts with report.preprocessing.applied_cleaning")
     final_cleaning_payload = separate_cleaning_payload if separate_cleaning is not None else embedded_payload
 
+    prepared = _validate_cleaned_tables(prepared_tables, "prepared_tables")
+
     sorted_names = sorted(selected_tables, key=lambda name: (name.casefold(), name))
     table_paths = {
         name: f"cleaned_data/table_{index:04d}.csv"
@@ -151,6 +184,18 @@ def write_profiling_artifacts(
     if final_cleaning_payload is not None:
         intended_paths.append("cleaning_log.json")
     intended_paths.extend(table_paths.values())
+    prepared_paths: dict[str, str] = {}
+    if prepared is not None:
+        prepared_names = sorted(prepared, key=lambda name: (name.casefold(), name))
+        prepared_paths = {
+            name: f"prepared_data/table_{index:04d}.parquet"
+            for index, name in enumerate(prepared_names, start=1)
+        }
+        intended_paths.extend(prepared_paths.values())
+    csv_export_enabled = bool(
+        preparation_config is not None
+        and preparation_config.get("export_prepared_csv") is True
+    )
     if len(intended_paths) != len(set(intended_paths)):
         raise ValueError("planned artifact paths contain a collision")
 
@@ -163,7 +208,10 @@ def write_profiling_artifacts(
         raise _write_failure("create run directory", run_id, None, [], exc) from exc
 
     written: list[str] = []
-    returned_paths: dict[str, Any] = {"cleaned_tables": {}}
+    returned_paths: dict[str, Any] = {
+        "cleaned_tables": {},
+        "prepared_tables": {},
+    }
     operation = "write profiling report"
     try:
         report_path = file_manager.write_json(
@@ -206,6 +254,145 @@ def write_profiling_artifacts(
             cleaned_manifest[name] = {"path": relative_path, "format": "csv"}
         if cleaned_manifest:
             manifest_artifacts["cleaned_tables"] = cleaned_manifest
+
+        prepared_manifest_tables: dict[str, Any] = {}
+        if prepared is not None:
+            for name in sorted(prepared, key=lambda item: (item.casefold(), item)):
+                frame = prepared[name]
+                relative_path = prepared_paths[name]
+                operation = f"write prepared table '{name}'"
+                parquet_path = file_manager.write_dataframe_parquet(
+                    run_directory,
+                    relative_path,
+                    frame,
+                    compression="snappy",
+                    overwrite=False,
+                )
+                returned_paths["prepared_tables"][name] = str(parquet_path)
+                written.append(str(parquet_path))
+
+                try:
+                    parquet_metadata = pq.ParquetFile(parquet_path).metadata
+                    persisted_rows = int(parquet_metadata.num_rows)
+                    persisted_columns = int(parquet_metadata.num_columns)
+                    parquet_schema = pq.read_schema(parquet_path)
+                except Exception as exc:
+                    raise ValueError(
+                        f"Prepared table '{name}' persisted metadata could not be verified: {exc}"
+                    ) from exc
+                if persisted_rows != len(frame) or persisted_columns != len(frame.columns):
+                    raise ValueError(
+                        f"Prepared table '{name}' row or column metadata mismatch "
+                        f"(persisted {persisted_rows}x{persisted_columns}, "
+                        f"DataFrame {len(frame)}x{len(frame.columns)})"
+                    )
+
+                csv_relative: str | None = None
+                if csv_export_enabled:
+                    csv_relative = f"prepared_data_csv/table_{len(prepared_manifest_tables) + 1:04d}.csv"
+                    operation = f"write prepared CSV table '{name}'"
+                    file_manager.write_dataframe_csv(
+                        run_directory,
+                        csv_relative,
+                        frame,
+                        overwrite=False,
+                    )
+                    written.append(str(run_directory / csv_relative))
+
+                raw_columns = _raw_column_metadata(report, name)
+                column_records: list[dict[str, Any]] = []
+                for position, column_name in enumerate(frame.columns):
+                    series = frame.iloc[:, position]
+                    raw = raw_columns.get(str(position), {})
+                    column_records.append({
+                        "position": position,
+                        "name": str(column_name),
+                        "original_name": raw.get("original_name", str(column_name)),
+                        "pandas_dtype": str(series.dtype),
+                        "arrow_type": str(parquet_schema.field(position).type),
+                        "null_count": int(series.isna().sum()),
+                        "has_nulls": bool(series.isna().any()),
+                        "semantic_type": raw.get("semantic_type"),
+                        "source_column_id": raw.get("source_column_id"),
+                        "conversion_applied": None,
+                    })
+
+                prepared_manifest_tables[name] = {
+                    "logical_table_name": name,
+                    "path": relative_path,
+                    "format": "parquet",
+                    "row_count": persisted_rows,
+                    "column_count": persisted_columns,
+                    "file_size_bytes": parquet_path.stat().st_size,
+                    "sha256": _sha256_file(parquet_path),
+                    "schema": column_records,
+                    "source_reference": (
+                        next(
+                            (
+                                source.filename
+                                for source in report.input.sources
+                                if source.filename
+                                and (str(source.filename).rsplit(".", 1)[0] == name
+                                     or str(source.filename) == name)
+                            ),
+                            None,
+                        )
+                    ),
+                    "csv_path": csv_relative,
+                }
+
+            try:
+                prepared_manifest = PreparedDataManifest(
+                    manifest_version="1.0",
+                    run_id=report.run_id,
+                    status="completed",
+                    created_at=report.provenance.created_at,
+                    storage_format="parquet",
+                    compression="snappy",
+                    source_profile_reference="profiling_report.json",
+                    preparation_rule_version="prepared_data_rules_1.0",
+                    preparation_config=dict(preparation_config or {}),
+                    preparation_summary={
+                        "table_count": len(prepared_manifest_tables),
+                        "cleaning": dict(final_cleaning_payload or {}),
+                    },
+                    tables=prepared_manifest_tables,
+                )
+            except ValidationError as exc:
+                raise ValueError(f"Prepared data manifest validation failed: {exc}") from exc
+
+            operation = "write prepared data manifest"
+            prepared_manifest_path = file_manager.write_json(
+                run_directory,
+                "prepared_data_manifest.json",
+                prepared_manifest.model_dump(mode="json"),
+                overwrite=False,
+            )
+            returned_paths["prepared_data_manifest"] = str(prepared_manifest_path)
+            written.append(str(prepared_manifest_path))
+            manifest_artifacts["prepared_data"] = {
+                "path": "prepared_data_manifest.json",
+                "format": "json",
+            }
+            manifest_artifacts["prepared_tables"] = {
+                name: table.model_dump(mode="json")
+                for name, table in prepared_manifest.tables.items()
+            }
+
+        if prepared_profile is not None:
+            operation = "write prepared profile"
+            prepared_profile_path = file_manager.write_json(
+                run_directory,
+                "prepared_profile.json",
+                dict(prepared_profile),
+                overwrite=False,
+            )
+            returned_paths["prepared_profile"] = str(prepared_profile_path)
+            written.append(str(prepared_profile_path))
+            manifest_artifacts["prepared_profile"] = {
+                "path": "prepared_profile.json",
+                "format": "json",
+            }
 
         manifest = {
             "manifest_version": MANIFEST_VERSION,

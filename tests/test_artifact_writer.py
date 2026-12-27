@@ -241,6 +241,50 @@ def test_cleaned_csv_names_are_deterministic_and_safe(file_manager):
     assert not (Path(result["run_directory"]).parent.parent / "outside").exists()
 
 
+def test_prepared_parquet_manifest_profile_and_optional_csv(file_manager):
+    item = report("run_prepared")
+    frame = pd.DataFrame({"order_id": ["001", "002"], "amount": [10.0, 12.5]})
+    prepared_profile = {
+        "profile_version": "1.0",
+        "run_id": item.run_id,
+        "source_profile_reference": "profiling_report.json",
+        "table_count": 1,
+        "tables": [],
+        "relationships": [],
+    }
+    result = write_profiling_artifacts(
+        item,
+        run_id=item.run_id,
+        file_manager=file_manager,
+        prepared_tables={"orders": frame},
+        prepared_profile=prepared_profile,
+        preparation_config={
+            "trim_string_whitespace": True,
+            "convert_empty_strings_to_missing": True,
+            "parse_datetime_columns": True,
+            "normalize_column_names": False,
+            "drop_exact_duplicate_rows": False,
+            "export_prepared_csv": True,
+        },
+    )
+    run = Path(result["run_directory"])
+    manifest = json.loads((run / "prepared_data_manifest.json").read_text(encoding="utf-8"))
+    table = manifest["tables"]["orders"]
+
+    assert table["path"] == "prepared_data/table_0001.parquet"
+    assert table["row_count"] == 2
+    assert table["column_count"] == 2
+    assert table["csv_path"] == "prepared_data_csv/table_0001.csv"
+    assert len(table["schema"]) == 2
+    assert table["sha256"]
+    assert (run / table["path"]).is_file()
+    assert (run / table["csv_path"]).is_file()
+    assert json.loads((run / "prepared_profile.json").read_text(encoding="utf-8")) == prepared_profile
+    run_manifest = json.loads((run / "run_manifest.json").read_text(encoding="utf-8"))
+    assert run_manifest["artifacts"]["prepared_profile"]["path"] == "prepared_profile.json"
+    assert run_manifest["artifacts"]["prepared_data"]["path"] == "prepared_data_manifest.json"
+
+
 def test_empty_cleaned_mapping_creates_no_csv_directory(file_manager):
     item = report()
     result = write_profiling_artifacts(item, run_id=item.run_id, file_manager=file_manager, cleaned_tables={})

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
-from dataclasses import fields
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,7 +13,7 @@ import pandas as pd
 
 from schemas.profiling_schema import ProfilingReport
 from tools.artifact_writer import ARTIFACT_WRITER_VERSION, write_profiling_artifacts
-from tools.cleaner import CleaningConfig, clean_tables
+from tools.cleaner import CleaningConfig, PreparedDataConfig, clean_tables
 from tools.data_loader import discover_sources, load_source
 from tools.file_manager import FileManager
 from tools.profiler import profile_tables
@@ -35,7 +34,8 @@ class ProfilingAgent:
     """Coordinate the existing deterministic tools into one profiling run.
 
     The default output root is the repository-level ``output/`` directory.
-    Cleaning is disabled unless a configuration enables at least one operation.
+    Prepared Parquet output is always created. The default policy applies
+    conservative whitespace, missing-value, and strict datetime transformations.
     """
 
     def __init__(
@@ -100,12 +100,31 @@ class ProfilingAgent:
         return f"run_{uuid4().hex}"
 
     @staticmethod
-    def _validate_cleaning_config(config: CleaningConfig | None) -> bool:
-        if config is None:
-            return False
-        if not isinstance(config, CleaningConfig):
-            raise TypeError("cleaning_config must be a CleaningConfig or None")
-        return any(getattr(config, field.name) for field in fields(CleaningConfig))
+    def _validate_preparation_config(
+        preparation_config: PreparedDataConfig | None,
+        cleaning_config: CleaningConfig | None,
+    ) -> tuple[CleaningConfig | PreparedDataConfig, PreparedDataConfig | CleaningConfig]:
+        if preparation_config is not None and cleaning_config is not None:
+            raise ValueError(
+                "preparation_config and cleaning_config cannot both be provided; "
+                "use preparation_config for the Phase 0 policy"
+            )
+        if preparation_config is not None:
+            if not isinstance(preparation_config, PreparedDataConfig):
+                raise TypeError("preparation_config must be a PreparedDataConfig or None")
+            return preparation_config, preparation_config
+        if cleaning_config is not None:
+            if not isinstance(cleaning_config, CleaningConfig):
+                raise TypeError("cleaning_config must be a CleaningConfig or None")
+            return cleaning_config, PreparedDataConfig(
+                trim_string_whitespace=cleaning_config.trim_string_whitespace,
+                convert_empty_strings_to_missing=cleaning_config.convert_empty_strings_to_missing,
+                parse_datetime_columns=cleaning_config.parse_datetime_columns,
+                normalize_column_names=cleaning_config.normalize_column_names,
+                drop_exact_duplicate_rows=cleaning_config.drop_exact_duplicate_rows,
+            )
+        default = PreparedDataConfig()
+        return default, default
 
     @staticmethod
     def _load_tables(
@@ -155,6 +174,7 @@ class ProfilingAgent:
         *,
         run_id: str | None = None,
         cleaning_config: CleaningConfig | None = None,
+        preparation_config: PreparedDataConfig | None = None,
         relationship_config: RelationshipConfig | Mapping[str, Any] | None = None,
         quality_config: QualityConfig | None = None,
         stage_callback: Callable[[str, str], None] | None = None,
@@ -172,7 +192,9 @@ class ProfilingAgent:
             raise TypeError("relationship_config must be a RelationshipConfig, mapping, or None")
         if quality_config is not None and not isinstance(quality_config, QualityConfig):
             raise TypeError("quality_config must be a QualityConfig or None")
-        should_clean = self._validate_cleaning_config(cleaning_config)
+        active_cleaning_config, active_preparation_config = (
+            self._validate_preparation_config(preparation_config, cleaning_config)
+        )
         active_run_id = run_id if run_id is not None else self._new_run_id()
 
         tables, source_metadata, failed_sources = self._run_stage(
@@ -209,15 +231,39 @@ class ProfilingAgent:
             stage_callback=stage_callback,
         )
 
-        cleaning_result: Mapping[str, Any] | None = None
-        if should_clean:
-            cleaning_result = self._run_stage(
-                "Optional preprocessing",
-                clean_tables,
-                tables,
-                cleaning_config,
-                stage_callback=stage_callback,
-            )
+        cleaning_result = self._run_stage(
+            "Data preparation",
+            clean_tables,
+            tables,
+            active_cleaning_config,
+            semantic_profiles=profiles,
+            stage_callback=stage_callback,
+        )
+        prepared_tables = cleaning_result["cleaned_tables"]
+        prepared_profiles = self._run_stage(
+            "Prepared data profiling",
+            profile_tables,
+            prepared_tables,
+            stage_callback=stage_callback,
+        )
+        prepared_relationships = self._run_stage(
+            "Prepared relationship reconciliation",
+            infer_relationships,
+            prepared_tables,
+            prepared_profiles,
+            config=active_relationship_config,
+            stage_callback=stage_callback,
+        )
+        prepared_profile = {
+            "profile_version": "1.0",
+            "run_id": active_run_id,
+            "source_profile_reference": "profiling_report.json",
+            "prepared_relationship_refresh": True,
+            "table_count": prepared_profiles["table_count"],
+            "tables": prepared_profiles["tables"],
+            "relationships": prepared_relationships.get("relationships", []),
+            "relationship_summary": prepared_relationships.get("summary", {}),
+        }
 
         manifest = {
             "source_count": len(source_metadata) + len(failed_sources),
@@ -250,9 +296,29 @@ class ProfilingAgent:
             raise ProfilingAgentError("report construction returned an invalid report type")
 
         artifact_args: dict[str, Any] = {}
-        if cleaning_result is not None:
-            artifact_args["cleaned_tables"] = cleaning_result["cleaned_tables"]
-            artifact_args["cleaning_result"] = cleaning_result
+        artifact_args["cleaned_tables"] = prepared_tables
+        artifact_args["cleaning_result"] = cleaning_result
+        artifact_args["prepared_tables"] = prepared_tables
+        artifact_args["prepared_profile"] = prepared_profile
+        artifact_args["preparation_config"] = (
+            {
+                "trim_string_whitespace": active_preparation_config.trim_string_whitespace,
+                "convert_empty_strings_to_missing": active_preparation_config.convert_empty_strings_to_missing,
+                "parse_datetime_columns": active_preparation_config.parse_datetime_columns,
+                "normalize_column_names": active_preparation_config.normalize_column_names,
+                "drop_exact_duplicate_rows": active_preparation_config.drop_exact_duplicate_rows,
+                "export_prepared_csv": active_preparation_config.export_prepared_csv,
+            }
+            if isinstance(active_preparation_config, PreparedDataConfig)
+            else {
+                "trim_string_whitespace": active_cleaning_config.trim_string_whitespace,
+                "convert_empty_strings_to_missing": active_cleaning_config.convert_empty_strings_to_missing,
+                "parse_datetime_columns": active_cleaning_config.parse_datetime_columns,
+                "normalize_column_names": active_cleaning_config.normalize_column_names,
+                "drop_exact_duplicate_rows": active_cleaning_config.drop_exact_duplicate_rows,
+                "export_prepared_csv": False,
+            }
+        )
         artifact_result = self._run_stage(
             "Profiling artifact persistence",
             write_profiling_artifacts,

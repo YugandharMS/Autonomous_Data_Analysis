@@ -11,6 +11,8 @@ import tempfile
 from typing import Any, Callable
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 
 class FileManagerError(RuntimeError):
@@ -288,3 +290,70 @@ class FileManager:
                 os.fsync(stream.fileno())
 
         return self._atomic_publish(run_directory, relative_path, write_csv, overwrite=overwrite)
+
+    def write_dataframe_parquet(
+        self,
+        run_directory: str | Path,
+        relative_path: str | Path,
+        dataframe: pd.DataFrame,
+        *,
+        compression: str = "snappy",
+        overwrite: bool = False,
+    ) -> Path:
+        """Atomically write a validated DataFrame as Parquet using PyArrow."""
+        if not isinstance(dataframe, pd.DataFrame):
+            raise TypeError("dataframe must be a pandas DataFrame")
+        if not isinstance(compression, str) or compression not in {"snappy", "gzip", "brotli", "lz4", "zstd", "none"}:
+            raise ValueError("compression must be one of: snappy, gzip, brotli, lz4, zstd, none")
+        if dataframe.columns.has_duplicates:
+            raise ValueError("DataFrame column names must be unique before Parquet persistence")
+        for position, name in enumerate(dataframe.columns):
+            series = dataframe.iloc[:, position]
+            if pd.api.types.is_object_dtype(series.dtype):
+                values = []
+                for value in series.tolist():
+                    if value is None or value is pd.NA:
+                        continue
+                    try:
+                        is_missing = bool(pd.isna(value)) if not hasattr(pd.isna(value), "__len__") else False
+                    except (TypeError, ValueError):
+                        is_missing = False
+                    if not is_missing:
+                        values.append(value)
+                scalar_types = {type(value).__name__ for value in values}
+                if len(scalar_types) > 1:
+                    raise ValueError(
+                        f"Column '{name}' at position {position} is a mixed object column "
+                        f"with scalar types {sorted(scalar_types)}; it cannot be persisted safely"
+                    )
+        try:
+            table = pa.Table.from_pandas(dataframe, preserve_index=False)
+        except (TypeError, ValueError, pa.ArrowException) as exc:
+            raise ValueError(
+                f"DataFrame cannot be represented safely by PyArrow: {exc}"
+            ) from exc
+        del table
+        self.resolve_run_path(run_directory, relative_path)
+
+        def write_parquet(fd: int) -> None:
+            try:
+                stream = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                dataframe.to_parquet(
+                    stream,
+                    engine="pyarrow",
+                    index=False,
+                    compression=compression,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+
+        return self._atomic_publish(
+            run_directory,
+            relative_path,
+            write_parquet,
+            overwrite=overwrite,
+        )

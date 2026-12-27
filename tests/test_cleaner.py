@@ -4,7 +4,7 @@ import json
 import pandas as pd
 import pytest
 
-from tools.cleaner import CleaningConfig, clean_tables
+from tools.cleaner import CleaningConfig, PreparedDataConfig, clean_tables
 
 
 def events(result, operation):
@@ -122,6 +122,27 @@ def test_combined_order_deduplicates_after_normalization():
         "parse_datetime_columns", "normalize_column_names",
         "normalize_column_names", "drop_exact_duplicate_rows",
     ]
+
+
+def test_prepared_data_default_policy_is_explicit_and_unchanged_snapshot_is_valid():
+    table = pd.DataFrame({
+        "order_id": ["001", "002"],
+        "text": ["  padded  ", "plain"],
+        "created_at": ["2024-01-01", "2024-01-02"],
+    })
+    original = table.copy(deep=True)
+    config = PreparedDataConfig()
+    result = clean_tables({"orders": table}, config)
+    cleaned = result["cleaned_tables"]["orders"]
+
+    assert cleaned["order_id"].tolist() == ["001", "002"]
+    assert cleaned["text"].tolist() == ["padded", "plain"]
+    assert pd.api.types.is_datetime64_any_dtype(cleaned["created_at"].dtype)
+    assert list(cleaned.columns) == list(table.columns)
+    assert table.equals(original)
+    assert cleaned is not table
+    assert result["config"]["normalize_column_names"] is False
+    assert result["config"]["drop_exact_duplicate_rows"] is False
 
 
 def test_determinism_independence_and_json_safe_log():
