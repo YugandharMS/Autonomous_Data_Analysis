@@ -111,6 +111,49 @@ def _raw_column_metadata(report: ProfilingReport, table_name: str) -> dict[str, 
     }
 
 
+def _column_transformations(
+        cleaning_payload: Mapping[str, Any] | None,
+        table_name: str,
+        position: int,
+        original_name: Any,
+) -> list[dict[str, str]]:
+        if cleaning_payload is None:
+            return []
+        result: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for event in cleaning_payload.get("transformation_log", []):
+            if not isinstance(event, Mapping):
+                continue
+            if str(event.get("table_name")) != table_name:
+                continue
+            event_position = event.get("column_position")
+            event_original = event.get("original_column_name")
+            position_matches = event_position == position
+            identity_matches = event_original == original_name
+            if not position_matches and not identity_matches:
+                continue
+            event_id = str(event.get("event_id", "")).strip()
+            operation = str(event.get("operation", "")).strip()
+            status = str(event.get("status", "")).strip()
+            if not event_id or operation not in {
+                "trim_string_whitespace",
+                "convert_empty_strings_to_missing",
+                "parse_datetime_columns",
+                "normalize_column_names",
+                "drop_exact_duplicate_rows",
+            }:
+                continue
+            if status not in {"applied", "skipped", "no_change"} or event_id in seen:
+                continue
+            seen.add(event_id)
+            result.append({
+                "event_id": event_id,
+                "operation": operation,
+                "status": status,
+            })
+        return result
+
+
 def write_profiling_artifacts(
     report: ProfilingReport,
     *,
@@ -304,10 +347,17 @@ def write_profiling_artifacts(
                 for position, column_name in enumerate(frame.columns):
                     series = frame.iloc[:, position]
                     raw = raw_columns.get(str(position), {})
+                    original_name = raw.get("original_name", str(column_name))
+                    transformation_refs = _column_transformations(
+                        final_cleaning_payload,
+                        name,
+                        position,
+                        original_name,
+                    )
                     column_records.append({
                         "position": position,
                         "name": str(column_name),
-                        "original_name": raw.get("original_name", str(column_name)),
+                        "original_name": original_name,
                         "pandas_dtype": str(series.dtype),
                         "arrow_type": str(parquet_schema.field(position).type),
                         "null_count": int(series.isna().sum()),
@@ -315,6 +365,10 @@ def write_profiling_artifacts(
                         "semantic_type": raw.get("semantic_type"),
                         "source_column_id": raw.get("source_column_id"),
                         "conversion_applied": None,
+                        "transformation_event_ids": [
+                            reference["event_id"] for reference in transformation_refs
+                        ],
+                        "transformations_applied": transformation_refs,
                     })
 
                 prepared_manifest_tables[name] = {
@@ -354,7 +408,16 @@ def write_profiling_artifacts(
                     preparation_config=dict(preparation_config or {}),
                     preparation_summary={
                         "table_count": len(prepared_manifest_tables),
-                        "cleaning": dict(final_cleaning_payload or {}),
+                        "cleaning_log": (
+                            {"path": "cleaning_log.json", "format": "json"}
+                            if final_cleaning_payload is not None
+                            else None
+                        ),
+                        "cleaning_summary": (
+                            dict(final_cleaning_payload["summary"])
+                            if final_cleaning_payload is not None
+                            else {}
+                        ),
                     },
                     tables=prepared_manifest_tables,
                 )
@@ -365,7 +428,7 @@ def write_profiling_artifacts(
             prepared_manifest_path = file_manager.write_json(
                 run_directory,
                 "prepared_data_manifest.json",
-                prepared_manifest.model_dump(mode="json"),
+                prepared_manifest.model_dump(mode="json", by_alias=True),
                 overwrite=False,
             )
             returned_paths["prepared_data_manifest"] = str(prepared_manifest_path)
@@ -373,10 +436,6 @@ def write_profiling_artifacts(
             manifest_artifacts["prepared_data"] = {
                 "path": "prepared_data_manifest.json",
                 "format": "json",
-            }
-            manifest_artifacts["prepared_tables"] = {
-                name: table.model_dump(mode="json")
-                for name, table in prepared_manifest.tables.items()
             }
 
         if prepared_profile is not None:

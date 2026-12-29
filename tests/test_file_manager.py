@@ -229,20 +229,20 @@ def test_dataframe_csv_empty_duplicate_columns_and_encoding(manager, run_dir):
 
 def test_dataframe_parquet_round_trip_nullable_empty_and_no_index(manager, run_dir):
     frame = pd.DataFrame({
-        "id": pd.Series([1, 2], dtype="Int64"),
-        "active": pd.Series([True, False], dtype="boolean"),
-        "created_at": pd.Series(
-            [pd.Timestamp("2024-01-01T00:00:00Z"), pd.Timestamp("2024-01-02T00:00:00Z")],
-            dtype="datetime64[ns, UTC]",
-        ),
-        "name": pd.Series(["a", None], dtype="string"),
+        "id": [1, 2],
+        "active": [True, False],
+        "created_at": [pd.Timestamp("2024-01-01T00:00:00Z"), pd.Timestamp("2024-01-02T00:00:00Z")],
+        "name": ["a", None],
     }, index=[10, 20])
+    frame["id"] = frame["id"].astype("Int64")
+    frame["active"] = frame["active"].astype("boolean")
+    frame["name"] = frame["name"].astype("string")
     path = manager.write_dataframe_parquet(run_dir, "prepared_data/table_0001.parquet", frame)
     read_back = pd.read_parquet(path, engine="pyarrow")
 
     assert read_back.index.tolist() == [0, 1]
     assert read_back.columns.tolist() == ["id", "active", "created_at", "name"]
-    assert read_back["id"].tolist() == [1, 2]
+    assert read_back["id"].dropna().tolist() == [1, 2]
     assert pd.isna(read_back.loc[1, "name"])
 
     empty = pd.DataFrame(columns=["id", "name"])
@@ -253,6 +253,30 @@ def test_dataframe_parquet_round_trip_nullable_empty_and_no_index(manager, run_d
     assert empty_back.shape == (0, 2)
     assert str(empty_back["id"].dtype) == "Int64"
     assert str(empty_back["name"].dtype) == "string"
+
+
+def test_dataframe_parquet_converts_once_and_writes_arrow_table(manager, run_dir, monkeypatch):
+    calls = {"from_pandas": 0, "write_table": 0}
+    original_from_pandas = file_manager_module._table_from_pandas
+    original_write_table = file_manager_module.pq.write_table
+
+    def tracked_from_pandas(*args, **kwargs):
+        calls["from_pandas"] += 1
+        return original_from_pandas(*args, **kwargs)
+
+    def tracked_write_table(*args, **kwargs):
+        calls["write_table"] += 1
+        return original_write_table(*args, **kwargs)
+
+    monkeypatch.setattr(file_manager_module, "_table_from_pandas", tracked_from_pandas)
+    monkeypatch.setattr(file_manager_module.pq, "write_table", tracked_write_table)
+    path = manager.write_dataframe_parquet(
+        run_dir,
+        "prepared_data/single-conversion.parquet",
+        pd.DataFrame({"v": [1, 2]}),
+    )
+    assert calls == {"from_pandas": 1, "write_table": 1}
+    assert pd.read_parquet(path, engine="pyarrow").to_dict("list") == {"v": [1, 2]}
 
 
 def test_dataframe_parquet_rejects_mixed_object_and_duplicate_names(manager, run_dir):

@@ -285,6 +285,58 @@ def test_prepared_parquet_manifest_profile_and_optional_csv(file_manager):
     assert run_manifest["artifacts"]["prepared_data"]["path"] == "prepared_data_manifest.json"
 
 
+def test_prepared_default_false_has_no_legacy_or_optional_csv(file_manager):
+    item = report("run_prepared_default")
+    frame = pd.DataFrame({"order_id": ["001", "002"]})
+    cleaning = cleaning_payload(1)
+    cleaning["summary"]["transformations_applied"] = 1
+    cleaning["transformation_log"] = [{
+        "event_id": "cleaning_0001",
+        "table_name": "orders",
+        "operation": "trim_string_whitespace",
+        "status": "applied",
+        "column_position": 0,
+        "original_column_name": "order_id",
+        "result_column_name": "order_id",
+        "affected_cells": 0,
+        "affected_rows": None,
+        "rows_before": None,
+        "rows_after": None,
+        "reason_code": None,
+        "details": {},
+    }]
+    result = write_profiling_artifacts(
+        item,
+        run_id=item.run_id,
+        file_manager=file_manager,
+        cleaning_result=cleaning,
+        prepared_tables={"orders": frame},
+        prepared_profile={"run_id": item.run_id, "table_count": 1},
+        preparation_config={
+            "trim_string_whitespace": True,
+            "convert_empty_strings_to_missing": True,
+            "parse_datetime_columns": True,
+            "normalize_column_names": False,
+            "drop_exact_duplicate_rows": False,
+            "export_prepared_csv": False,
+        },
+    )
+    run = Path(result["run_directory"])
+    manifest = json.loads((run / "prepared_data_manifest.json").read_text(encoding="utf-8"))
+    table = manifest["tables"]["orders"]
+    assert table["csv_path"] is None
+    assert table["schema"][0]["transformation_event_ids"] == ["cleaning_0001"]
+    assert table["schema"][0]["transformations_applied"][0]["operation"] == "trim_string_whitespace"
+    assert "cleaning" not in manifest["preparation_summary"]
+    assert "cleaning_log" in manifest["preparation_summary"]
+    assert not (run / "cleaned_data").exists()
+    assert not (run / "prepared_data_csv").exists()
+    run_manifest = json.loads((run / "run_manifest.json").read_text(encoding="utf-8"))
+    assert "cleaned_tables" not in run_manifest["artifacts"]
+    assert "prepared_tables" not in run_manifest["artifacts"]
+    assert (run / "cleaning_log.json").is_file()
+
+
 def test_empty_cleaned_mapping_creates_no_csv_directory(file_manager):
     item = report()
     result = write_profiling_artifacts(item, run_id=item.run_id, file_manager=file_manager, cleaned_tables={})

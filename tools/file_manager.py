@@ -15,6 +15,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 
+def _table_from_pandas(dataframe: pd.DataFrame) -> pa.Table:
+    """Convert a pandas DataFrame once for the current Parquet write."""
+    return pa.Table.from_pandas(dataframe, preserve_index=False)
+
+
 class FileManagerError(RuntimeError):
     """Raised when a requested filesystem operation cannot be completed safely."""
 
@@ -327,12 +332,12 @@ class FileManager:
                         f"with scalar types {sorted(scalar_types)}; it cannot be persisted safely"
                     )
         try:
-            table = pa.Table.from_pandas(dataframe, preserve_index=False)
+            table = _table_from_pandas(dataframe)
         except (TypeError, ValueError, pa.ArrowException) as exc:
             raise ValueError(
                 f"DataFrame cannot be represented safely by PyArrow: {exc}"
             ) from exc
-        del table
+        arrow_compression = None if compression == "none" else compression
         self.resolve_run_path(run_directory, relative_path)
 
         def write_parquet(fd: int) -> None:
@@ -342,11 +347,10 @@ class FileManager:
                 os.close(fd)
                 raise
             with stream:
-                dataframe.to_parquet(
+                pq.write_table(
+                    table,
                     stream,
-                    engine="pyarrow",
-                    index=False,
-                    compression=compression,
+                    compression=arrow_compression,
                 )
                 stream.flush()
                 os.fsync(stream.fileno())

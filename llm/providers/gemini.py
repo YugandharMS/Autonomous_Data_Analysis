@@ -440,7 +440,7 @@ class GeminiProvider(LLMProvider):
                 "model": self.model_identifier,
                 "input": prompt,
                 "store": False,
-                "timeout": min(self._settings.timeout_seconds, remaining),
+                "timeout": round(min(self._settings.timeout_seconds, remaining), 3),
             }
             if system_instruction is not None:
                 arguments["system_instruction"] = system_instruction

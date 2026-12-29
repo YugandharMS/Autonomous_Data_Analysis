@@ -296,8 +296,12 @@ class ProfilingAgent:
             raise ProfilingAgentError("report construction returned an invalid report type")
 
         artifact_args: dict[str, Any] = {}
-        artifact_args["cleaned_tables"] = prepared_tables
-        artifact_args["cleaning_result"] = cleaning_result
+        artifact_args["cleaning_result"] = {
+            "transformation_log": cleaning_result["transformation_log"],
+            "summary": cleaning_result["summary"],
+            "config": cleaning_result["config"],
+            "cleaning_rule_version": cleaning_result["cleaning_rule_version"],
+        }
         artifact_args["prepared_tables"] = prepared_tables
         artifact_args["prepared_profile"] = prepared_profile
         artifact_args["preparation_config"] = (

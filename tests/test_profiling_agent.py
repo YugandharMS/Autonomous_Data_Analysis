@@ -153,6 +153,13 @@ def test_artifacts_are_valid_json_with_matching_run_ids_and_relative_paths(tmp_p
     assert prepared_table["column_count"] == 2
     assert (run_directory / prepared_table["path"]).is_file()
     assert (run_directory / "prepared_profile.json").is_file()
+    assert not (run_directory / "cleaned_data").exists()
+    assert not (run_directory / "prepared_data_csv").exists()
+    run_manifest = json.loads(
+        (run_directory / "run_manifest.json").read_text(encoding="utf-8")
+    )
+    assert "cleaned_tables" not in run_manifest["artifacts"]
+    assert "prepared_tables" not in run_manifest["artifacts"]
     for artifact in manifest["artifacts"].values():
         entries = (artifact,) if "path" in artifact else artifact.values()
         for entry in entries:
