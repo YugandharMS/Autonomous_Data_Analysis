@@ -490,6 +490,7 @@ class Agent1InterpretationWorkflow:
         return {
             "run_id": active_run_id,
             "status": workflow_status,
+            "run_directory": str(run_directory),
             "profiling_status": profiling_status,
             "interpretation_status": interpretation_status,
             "report": report,
