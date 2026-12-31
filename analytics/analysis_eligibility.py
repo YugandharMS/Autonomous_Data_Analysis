@@ -7,6 +7,8 @@ without executing any statistical or business calculations.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -17,6 +19,7 @@ from schemas.analysis_plan_schema import (
     AnalysisPriority,
     ColumnRoleAssessment,
     EligibilityStatus,
+    GeographicAnalysisMode,
     RelationshipPlanSummary,
     TableAnalysisPlan,
 )
@@ -89,8 +92,43 @@ def _column_rank(col: ColumnRoleAssessment) -> tuple[float, float, int, str]:
 
 
 def _table_slug(table_name: str) -> str:
-    cleaned = "".join(ch if ch.isalnum() else "_" for ch in table_name.lower()).strip("_")
+    """Return a readable ASCII alphanumeric slug for human-friendly IDs."""
+    chars: list[str] = []
+    last_sep = False
+    for ch in table_name.lower():
+        if ch.isascii() and ch.isalnum():
+            chars.append(ch)
+            last_sep = False
+        elif not last_sep:
+            chars.append("_")
+            last_sep = True
+    cleaned = "".join(chars).strip("_")
     return cleaned or "table"
+
+
+def _candidate_id(
+    family: AnalysisFamily,
+    table_name: str,
+    *,
+    columns: Sequence[str] = (),
+    qualifier: str = "candidate",
+) -> str:
+    """Build a deterministic, collision-resistant candidate ID using SHA-256."""
+    slug = _table_slug(table_name)
+    table_digest = hashlib.sha256(table_name.encode("utf-8")).hexdigest()[:8]
+    identity_payload = json.dumps(
+        {
+            "family": family,
+            "table": table_name,
+            "columns": list(columns),
+            "qualifier": qualifier,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    item_digest = hashlib.sha256(identity_payload.encode("utf-8")).hexdigest()[:8]
+    return f"cand__{family}__{slug}__{table_digest}__{item_digest}"
 
 
 def _make_ineligible(
@@ -99,14 +137,16 @@ def _make_ineligible(
     family: AnalysisFamily,
     table_name: str,
     reason: str,
+    required_columns: dict[str, list[str]] | None = None,
     prerequisites: Sequence[str] = (),
     warnings: Sequence[str] = (),
+    geographic_mode: GeographicAnalysisMode | None = None,
 ) -> AnalysisCandidate:
     return AnalysisCandidate(
         candidate_id=candidate_id,
         analysis_family=family,
         table_scope=[table_name],
-        required_columns={},
+        required_columns=required_columns if required_columns is not None else {},
         eligibility_status="ineligible",
         execution_owner=_FAMILY_OWNERS[family],
         execution_priority="low",
@@ -116,6 +156,7 @@ def _make_ineligible(
         limitations=[],
         warnings=list(warnings),
         invalidation_reasons=[reason],
+        geographic_mode=geographic_mode,
     )
 
 
@@ -180,7 +221,6 @@ def assess_analysis_eligibility(
 
     for table in sorted(tables, key=lambda item: item.table_name):
         tname = table.table_name
-        slug = _table_slug(tname)
         role_map = {col.column_name: col for col in table.column_roles}
         grain_unknown = table.understanding.grain.status != "supported_structural"
         rel_warnings = sorted(set(rel_warnings_by_table.get(tname, [])))
@@ -189,7 +229,7 @@ def assess_analysis_eligibility(
             for family in _FAMILY_OWNERS:
                 candidates.append(
                     _make_ineligible(
-                        candidate_id=f"cand_{family}_{slug}_000",
+                        candidate_id=_candidate_id(family, tname, qualifier="empty_table"),
                         family=family,
                         table_name=tname,
                         reason="Prepared table has zero rows or zero columns.",
@@ -226,7 +266,7 @@ def assess_analysis_eligibility(
         if not measures:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_numerical_distribution_{slug}_000",
+                    candidate_id=_candidate_id("numerical_distribution", tname, qualifier="ineligible"),
                     family="numerical_distribution",
                     table_name=tname,
                     reason="No non-identifier numerical measure columns were identified.",
@@ -237,12 +277,17 @@ def assess_analysis_eligibility(
             selected_measures = measures[: cfg.max_numeric_distribution_per_table]
             if len(measures) > len(selected_measures):
                 bounded_families.append(f"numerical_distribution:{tname}")
-            for idx, col in enumerate(selected_measures, start=1):
+            for col in selected_measures:
                 limitations, warnings = _evaluate_column_conditions(col, cfg)
                 if col.constant is True:
                     candidates.append(
                         _make_ineligible(
-                            candidate_id=f"cand_numerical_distribution_{slug}_{idx:03d}",
+                            candidate_id=_candidate_id(
+                                "numerical_distribution",
+                                tname,
+                                columns=(col.column_name,),
+                                qualifier="ineligible_constant",
+                            ),
                             family="numerical_distribution",
                             table_name=tname,
                             reason=f"Column '{col.column_name}' is constant and has no distribution variation.",
@@ -253,7 +298,11 @@ def assess_analysis_eligibility(
                 priority: AnalysisPriority = "high" if status == "eligible" and col.confidence_level == "high" else "medium"
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_numerical_distribution_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "numerical_distribution",
+                            tname,
+                            columns=(col.column_name,),
+                        ),
                         analysis_family="numerical_distribution",
                         table_scope=[tname],
                         required_columns={tname: [col.column_name]},
@@ -275,7 +324,7 @@ def assess_analysis_eligibility(
         if not categorical_dims:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_categorical_frequency_{slug}_000",
+                    candidate_id=_candidate_id("categorical_frequency", tname, qualifier="ineligible"),
                     family="categorical_frequency",
                     table_name=tname,
                     reason="No suitable categorical dimension or status columns were identified.",
@@ -286,13 +335,17 @@ def assess_analysis_eligibility(
             selected_dims = categorical_dims[: cfg.max_categorical_frequency_per_table]
             if len(categorical_dims) > len(selected_dims):
                 bounded_families.append(f"categorical_frequency:{tname}")
-            for idx, col in enumerate(selected_dims, start=1):
+            for col in selected_dims:
                 limitations, warnings = _dimension_conditions(col, cfg)
                 status = "conditional" if limitations else "eligible"
                 priority = "high" if status == "eligible" and col.confidence_level == "high" else "medium"
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_categorical_frequency_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "categorical_frequency",
+                            tname,
+                            columns=(col.column_name,),
+                        ),
                         analysis_family="categorical_frequency",
                         table_scope=[tname],
                         required_columns={tname: [col.column_name]},
@@ -319,7 +372,7 @@ def assess_analysis_eligibility(
                 reasons.append("no suitable grouping dimensions")
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_grouped_measure_comparison_{slug}_000",
+                    candidate_id=_candidate_id("grouped_measure_comparison", tname, qualifier="ineligible"),
                     family="grouped_measure_comparison",
                     table_name=tname,
                     reason=f"Cannot perform grouped measure comparison: {', '.join(reasons)}.",
@@ -353,7 +406,11 @@ def assess_analysis_eligibility(
                     priority = "high" if status == "eligible" else "medium"
                     candidates.append(
                         AnalysisCandidate(
-                            candidate_id=f"cand_grouped_measure_comparison_{slug}_{emitted:03d}",
+                            candidate_id=_candidate_id(
+                                "grouped_measure_comparison",
+                                tname,
+                                columns=(meas.column_name, dim.column_name),
+                            ),
                             analysis_family="grouped_measure_comparison",
                             table_scope=[tname],
                             required_columns={tname: [meas.column_name, dim.column_name]},
@@ -376,7 +433,7 @@ def assess_analysis_eligibility(
             if emitted == 0:
                 candidates.append(
                     _make_ineligible(
-                        candidate_id=f"cand_grouped_measure_comparison_{slug}_000",
+                        candidate_id=_candidate_id("grouped_measure_comparison", tname, qualifier="ineligible_pair"),
                         family="grouped_measure_comparison",
                         table_name=tname,
                         reason="No distinct measure-dimension column pair was available for grouped comparison.",
@@ -395,7 +452,7 @@ def assess_analysis_eligibility(
                 missing.append("no suitable numerical measure")
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_temporal_trend_{slug}_000",
+                    candidate_id=_candidate_id("temporal_trend", tname, qualifier="ineligible"),
                     family="temporal_trend",
                     table_name=tname,
                     reason=f"Cannot perform temporal trend analysis: {', '.join(missing)}.",
@@ -428,7 +485,11 @@ def assess_analysis_eligibility(
                     priority = "high" if status == "eligible" else "medium"
                     candidates.append(
                         AnalysisCandidate(
-                            candidate_id=f"cand_temporal_trend_{slug}_{emitted:03d}",
+                            candidate_id=_candidate_id(
+                                "temporal_trend",
+                                tname,
+                                columns=(temp_col.column_name, meas.column_name),
+                            ),
                             analysis_family="temporal_trend",
                             table_scope=[tname],
                             required_columns={tname: [temp_col.column_name, meas.column_name]},
@@ -456,7 +517,7 @@ def assess_analysis_eligibility(
         if len(corr_measures) < 2:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_correlation_{slug}_000",
+                    candidate_id=_candidate_id("correlation", tname, qualifier="ineligible"),
                     family="correlation",
                     table_name=tname,
                     reason=(
@@ -480,12 +541,17 @@ def assess_analysis_eligibility(
                     f"Low row count ({table.understanding.row_count}) reduces statistical reliability of correlations."
                 )
             status = "conditional" if limitations else "eligible"
+            corr_col_names = [col.column_name for col in selected_corr]
             candidates.append(
                 AnalysisCandidate(
-                    candidate_id=f"cand_correlation_{slug}_001",
+                    candidate_id=_candidate_id(
+                        "correlation",
+                        tname,
+                        columns=corr_col_names,
+                    ),
                     analysis_family="correlation",
                     table_scope=[tname],
-                    required_columns={tname: [col.column_name for col in selected_corr]},
+                    required_columns={tname: corr_col_names},
                     eligibility_status=status,
                     execution_owner=_FAMILY_OWNERS["correlation"],
                     execution_priority="medium",
@@ -507,7 +573,7 @@ def assess_analysis_eligibility(
         if not texts:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_text_exploration_{slug}_000",
+                    candidate_id=_candidate_id("text_exploration", tname, qualifier="ineligible"),
                     family="text_exploration",
                     table_name=tname,
                     reason="No free-text columns were confirmed by prepared semantic profiling.",
@@ -518,12 +584,16 @@ def assess_analysis_eligibility(
             selected_texts = texts[: cfg.max_text_exploration_per_table]
             if len(texts) > len(selected_texts):
                 bounded_families.append(f"text_exploration:{tname}")
-            for idx, col in enumerate(selected_texts, start=1):
+            for col in selected_texts:
                 limitations, warnings = _evaluate_column_conditions(col, cfg)
                 status = "conditional" if limitations else "eligible"
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_text_exploration_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "text_exploration",
+                            tname,
+                            columns=(col.column_name,),
+                        ),
                         analysis_family="text_exploration",
                         table_scope=[tname],
                         required_columns={tname: [col.column_name]},
@@ -543,47 +613,201 @@ def assess_analysis_eligibility(
                 )
 
         # 7. Geographic analysis (future capability)
+        # Keep coordinate-based pairs strictly distinct from place-based dimensions
+        # and evaluate coordinate pairing strictly within the same table.
         if not geos:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_geographic_analysis_{slug}_000",
+                    candidate_id=_candidate_id("geographic_analysis", tname, qualifier="ineligible"),
                     family="geographic_analysis",
                     table_name=tname,
                     reason="No columns had defensible geographic evidence.",
-                    prerequisites=["Verified coordinate pair or reference-validated geographic column."],
+                    prerequisites=["Valid same-table latitude/longitude coordinate pair or geographic place dimension."],
                 )
             )
         else:
-            selected_geos = geos[: cfg.max_geographic_per_table]
-            if len(geos) > len(selected_geos):
-                bounded_families.append(f"geographic_analysis:{tname}")
-            for idx, col in enumerate(selected_geos, start=1):
-                limitations, warnings = _evaluate_column_conditions(col, cfg)
-                if col.confidence_level != "high":
-                    limitations.append(
-                        f"Geographic role for '{col.column_name}' requires external reference validation."
+            lat_cols = [col for col in geos if col.geographic_kind == "latitude"]
+            lon_cols = [col for col in geos if col.geographic_kind == "longitude"]
+            place_cols = [
+                col for col in geos
+                if col.geographic_kind not in {"latitude", "longitude"}
+            ]
+            geo_emitted = 0
+            geo_limit = cfg.max_geographic_per_table
+
+            # 7a. Coordinate-based geographic candidates (within the same table only).
+            if lat_cols and not lon_cols:
+                candidates.append(
+                    _make_ineligible(
+                        candidate_id=_candidate_id(
+                            "geographic_analysis",
+                            tname,
+                            columns=tuple(c.column_name for c in lat_cols),
+                            qualifier="coordinate_missing_longitude",
+                        ),
+                        family="geographic_analysis",
+                        table_name=tname,
+                        required_columns={tname: [c.column_name for c in lat_cols]},
+                        reason=(
+                            f"Latitude column(s) ({', '.join(c.column_name for c in lat_cols)}) present in '{tname}', "
+                            "but no longitude column was identified in the same table."
+                        ),
+                        prerequisites=["Matching latitude and longitude columns within the same prepared table."],
+                        geographic_mode="coordinate_pair",
                     )
+                )
+            elif lon_cols and not lat_cols:
+                candidates.append(
+                    _make_ineligible(
+                        candidate_id=_candidate_id(
+                            "geographic_analysis",
+                            tname,
+                            columns=tuple(c.column_name for c in lon_cols),
+                            qualifier="coordinate_missing_latitude",
+                        ),
+                        family="geographic_analysis",
+                        table_name=tname,
+                        required_columns={tname: [c.column_name for c in lon_cols]},
+                        reason=(
+                            f"Longitude column(s) ({', '.join(c.column_name for c in lon_cols)}) present in '{tname}', "
+                            "but no latitude column was identified in the same table."
+                        ),
+                        prerequisites=["Matching latitude and longitude columns within the same prepared table."],
+                        geographic_mode="coordinate_pair",
+                    )
+                )
+            elif lat_cols and lon_cols:
+                pair_count = min(len(lat_cols), len(lon_cols))
+                if pair_count > geo_limit:
+                    bounded_families.append(f"geographic_analysis:{tname}")
+                for lat, lon in zip(lat_cols[:geo_limit], lon_cols[:geo_limit]):
+                    geo_emitted += 1
+                    pair_cols = [lat.column_name, lon.column_name]
+                    invalid_reasons: list[str] = []
+                    if lat.geographic_range_valid is False:
+                        invalid_reasons.append(
+                            f"Latitude column '{lat.column_name}' has values outside valid range [-90, 90]."
+                        )
+                    if lon.geographic_range_valid is False:
+                        invalid_reasons.append(
+                            f"Longitude column '{lon.column_name}' has values outside valid range [-180, 180]."
+                        )
+                    if invalid_reasons:
+                        candidates.append(
+                            AnalysisCandidate(
+                                candidate_id=_candidate_id(
+                                    "geographic_analysis",
+                                    tname,
+                                    columns=tuple(pair_cols),
+                                    qualifier="coordinate_invalid_range",
+                                ),
+                                analysis_family="geographic_analysis",
+                                table_scope=[tname],
+                                required_columns={tname: pair_cols},
+                                eligibility_status="ineligible",
+                                execution_owner=_FAMILY_OWNERS["geographic_analysis"],
+                                execution_priority="low",
+                                rationale=(
+                                    f"Coordinate pair ({lat.column_name}, {lon.column_name}) in '{tname}' "
+                                    "failed coordinate-range validation."
+                                ),
+                                supporting_evidence=[],
+                                prerequisites=["Valid latitude values in [-90, 90] and longitude values in [-180, 180]."],
+                                limitations=[],
+                                warnings=[],
+                                invalidation_reasons=invalid_reasons,
+                                geographic_mode="coordinate_pair",
+                            )
+                        )
+                        continue
+
+                    lat_lim, lat_warn = _evaluate_column_conditions(lat, cfg)
+                    lon_lim, lon_warn = _evaluate_column_conditions(lon, cfg)
+                    limitations = [*lat_lim, *lon_lim]
+                    if lat.geographic_range_valid is None:
+                        limitations.append(
+                            f"Latitude column '{lat.column_name}' range could not be verified within [-90, 90] from metadata."
+                        )
+                    if lon.geographic_range_valid is None:
+                        limitations.append(
+                            f"Longitude column '{lon.column_name}' range could not be verified within [-180, 180] from metadata."
+                        )
+                    req_cols = list(pair_cols)
+                    if measures:
+                        req_cols.append(measures[0].column_name)
+                    else:
+                        limitations.append(
+                            "No suitable numerical measure is available; coordinate analysis is limited to spatial point plotting."
+                        )
+                    status = "conditional" if limitations else "eligible"
+                    candidates.append(
+                        AnalysisCandidate(
+                            candidate_id=_candidate_id(
+                                "geographic_analysis",
+                                tname,
+                                columns=tuple(req_cols),
+                                qualifier="coordinate_pair",
+                            ),
+                            analysis_family="geographic_analysis",
+                            table_scope=[tname],
+                            required_columns={tname: req_cols},
+                            eligibility_status=status,
+                            execution_owner=_FAMILY_OWNERS["geographic_analysis"],
+                            execution_priority="medium" if status == "eligible" else "low",
+                            rationale=(
+                                f"Same-table coordinate pair ({lat.column_name}, {lon.column_name}) in '{tname}' "
+                                "supports coordinate-based spatial analysis."
+                            ),
+                            supporting_evidence=list(
+                                dict.fromkeys([*lat.supporting_evidence[:2], *lon.supporting_evidence[:2]])
+                            ),
+                            prerequisites=["Verify coordinate reference system (e.g., WGS84) before spatial plotting or distance analysis."],
+                            limitations=list(dict.fromkeys(limitations)),
+                            warnings=list(dict.fromkeys([*lat_warn, *lon_warn])),
+                            invalidation_reasons=[],
+                            geographic_mode="coordinate_pair",
+                        )
+                    )
+
+            # 7b. Place-based geographic dimensions (always record lack of external reference validation).
+            remaining_geo = max(0, geo_limit - geo_emitted)
+            if len(place_cols) > remaining_geo:
+                bounded_families.append(f"geographic_analysis:{tname}")
+            for col in place_cols[:remaining_geo]:
+                limitations, warnings = _evaluate_column_conditions(col, cfg)
+                limitations.append(
+                    f"External geographic reference validation/geocoding is unavailable for place-based column '{col.column_name}'."
+                )
                 req_cols = [col.column_name]
-                if measures and col.primary_role == "geographic":
+                if measures:
                     req_cols.append(measures[0].column_name)
-                status = "conditional" if limitations else "eligible"
+                else:
+                    limitations.append(
+                        "No suitable numerical measure is available; place-based analysis is limited to spatial counts."
+                    )
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_geographic_analysis_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "geographic_analysis",
+                            tname,
+                            columns=tuple(req_cols),
+                            qualifier="place_based",
+                        ),
                         analysis_family="geographic_analysis",
                         table_scope=[tname],
                         required_columns={tname: list(dict.fromkeys(req_cols))},
-                        eligibility_status=status,
+                        eligibility_status="conditional",
                         execution_owner=_FAMILY_OWNERS["geographic_analysis"],
                         execution_priority="low",
                         rationale=(
-                            f"Column '{col.column_name}' is a geographic candidate for future spatial analysis."
+                            f"Column '{col.column_name}' is a place-based geographic dimension candidate for future spatial analysis."
                         ),
                         supporting_evidence=list(col.supporting_evidence[:3]),
                         prerequisites=["Validate location values against an external geographic reference dataset."],
                         limitations=list(dict.fromkeys(limitations)),
                         warnings=list(dict.fromkeys(warnings)),
                         invalidation_reasons=[],
+                        geographic_mode="place_based",
                     )
                 )
 
@@ -591,7 +815,7 @@ def assess_analysis_eligibility(
         if not measures or not grouping_dims:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_ranking_candidate_{slug}_000",
+                    candidate_id=_candidate_id("ranking_candidate", tname, qualifier="ineligible"),
                     family="ranking_candidate",
                     table_name=tname,
                     reason="Requires at least one suitable measure and one suitable categorical dimension.",
@@ -622,7 +846,11 @@ def assess_analysis_eligibility(
                     status = "conditional" if limitations else "eligible"
                     candidates.append(
                         AnalysisCandidate(
-                            candidate_id=f"cand_ranking_candidate_{slug}_{emitted:03d}",
+                            candidate_id=_candidate_id(
+                                "ranking_candidate",
+                                tname,
+                                columns=(meas.column_name, dim.column_name),
+                            ),
                             analysis_family="ranking_candidate",
                             table_scope=[tname],
                             required_columns={tname: [meas.column_name, dim.column_name]},
@@ -645,7 +873,7 @@ def assess_analysis_eligibility(
             if emitted == 0:
                 candidates.append(
                     _make_ineligible(
-                        candidate_id=f"cand_ranking_candidate_{slug}_000",
+                        candidate_id=_candidate_id("ranking_candidate", tname, qualifier="ineligible_pair"),
                         family="ranking_candidate",
                         table_name=tname,
                         reason="No distinct measure-dimension column pair was available for ranking.",
@@ -660,7 +888,7 @@ def assess_analysis_eligibility(
         if not anomaly_measures:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_anomaly_candidate_{slug}_000",
+                    candidate_id=_candidate_id("anomaly_candidate", tname, qualifier="ineligible"),
                     family="anomaly_candidate",
                     table_name=tname,
                     reason="No non-constant numerical measure columns are available for anomaly screening.",
@@ -671,7 +899,7 @@ def assess_analysis_eligibility(
             selected_anom = anomaly_measures[: cfg.max_anomaly_candidates_per_table]
             if len(anomaly_measures) > len(selected_anom):
                 bounded_families.append(f"anomaly_candidate:{tname}")
-            for idx, col in enumerate(selected_anom, start=1):
+            for col in selected_anom:
                 limitations, warnings = _evaluate_column_conditions(col, cfg)
                 if table.understanding.row_count < 20:
                     limitations.append(
@@ -680,7 +908,11 @@ def assess_analysis_eligibility(
                 status = "conditional" if limitations else "eligible"
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_anomaly_candidate_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "anomaly_candidate",
+                            tname,
+                            columns=(col.column_name,),
+                        ),
                         analysis_family="anomaly_candidate",
                         table_scope=[tname],
                         required_columns={tname: [col.column_name]},
@@ -702,7 +934,7 @@ def assess_analysis_eligibility(
         if not measures:
             candidates.append(
                 _make_ineligible(
-                    candidate_id=f"cand_kpi_discovery_candidate_{slug}_000",
+                    candidate_id=_candidate_id("kpi_discovery_candidate", tname, qualifier="ineligible"),
                     family="kpi_discovery_candidate",
                     table_name=tname,
                     reason="No suitable numerical measure columns were identified to ground KPI discovery.",
@@ -714,7 +946,7 @@ def assess_analysis_eligibility(
             if len(measures) > len(selected_kpi_measures):
                 bounded_families.append(f"kpi_discovery_candidate:{tname}")
             top_dims = [d.column_name for d in grouping_dims[:5] if d.column_name != selected_kpi_measures[0].column_name]
-            for idx, meas in enumerate(selected_kpi_measures, start=1):
+            for meas in selected_kpi_measures:
                 m_lim, m_warn = _evaluate_column_conditions(meas, cfg)
                 limitations = list(m_lim)
                 if grain_unknown:
@@ -726,7 +958,11 @@ def assess_analysis_eligibility(
                 status = "conditional" if limitations else "eligible"
                 candidates.append(
                     AnalysisCandidate(
-                        candidate_id=f"cand_kpi_discovery_candidate_{slug}_{idx:03d}",
+                        candidate_id=_candidate_id(
+                            "kpi_discovery_candidate",
+                            tname,
+                            columns=req_cols,
+                        ),
                         analysis_family="kpi_discovery_candidate",
                         table_scope=[tname],
                         required_columns={tname: req_cols},

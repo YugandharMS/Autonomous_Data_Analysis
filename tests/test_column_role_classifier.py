@@ -279,3 +279,96 @@ def test_bounded_sample_evidence_records_source_without_mutating_input():
     assert "temporal" in roles["event_marker"].roles
     assert "bounded_value_sample" in roles["event_marker"].evidence_sources
     assert sample == original_snapshot
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.1 Issue 3: Geographic coordinate classification regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_latitude_coordinate_is_excluded_from_measure():
+    roles = _build_table(
+        [
+            {
+                "name": "latitude",
+                "pandas_dtype": "float64",
+                "arrow_type": "double",
+                "logical_type": "numeric",
+                "semantic_type": "numerical_measure",
+                "unique_count": 75,
+                "uniqueness_ratio": 0.75,
+                "statistics": {"minimum": -34.0, "maximum": 48.9},
+            }
+        ]
+    )
+    col = roles["latitude"]
+    assert col.primary_role == "geographic"
+    assert col.geographic_kind == "latitude"
+    assert col.geographic_range_valid is True
+    assert "measure" not in col.roles
+    assert "measure" in col.excluded_roles
+
+
+def test_longitude_coordinate_is_excluded_from_measure():
+    roles = _build_table(
+        [
+            {
+                "name": "longitude",
+                "pandas_dtype": "float64",
+                "arrow_type": "double",
+                "logical_type": "numeric",
+                "semantic_type": "numerical_measure",
+                "unique_count": 82,
+                "uniqueness_ratio": 0.82,
+                "statistics": {"minimum": -122.4, "maximum": 139.7},
+            }
+        ]
+    )
+    col = roles["longitude"]
+    assert col.primary_role == "geographic"
+    assert col.geographic_kind == "longitude"
+    assert col.geographic_range_valid is True
+    assert "measure" not in col.roles
+    assert "measure" in col.excluded_roles
+
+
+def test_ordinary_numeric_in_coordinate_range_is_not_geographic():
+    roles = _build_table(
+        [
+            {
+                "name": "ambient_temp_c",
+                "pandas_dtype": "float64",
+                "arrow_type": "double",
+                "logical_type": "numeric",
+                "semantic_type": "numerical_measure",
+                "unique_count": 70,
+                "uniqueness_ratio": 0.70,
+                "statistics": {"minimum": -15.0, "maximum": 42.5},
+            }
+        ]
+    )
+    col = roles["ambient_temp_c"]
+    assert col.primary_role == "measure"
+    assert "geographic" not in col.roles
+    assert col.geographic_kind is None
+
+
+def test_out_of_range_latitude_marks_range_invalid_and_ambiguous():
+    roles = _build_table(
+        [
+            {
+                "name": "latitude",
+                "pandas_dtype": "float64",
+                "arrow_type": "double",
+                "logical_type": "numeric",
+                "semantic_type": "numerical_measure",
+                "unique_count": 70,
+                "uniqueness_ratio": 0.70,
+                "statistics": {"minimum": -110.0, "maximum": 125.0},
+            }
+        ]
+    )
+    col = roles["latitude"]
+    assert col.geographic_kind == "latitude"
+    assert col.geographic_range_valid is False
+    assert col.classification_status == "ambiguous"

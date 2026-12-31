@@ -20,6 +20,7 @@ from schemas.analysis_plan_schema import (
     AnalyticalRole,
     ColumnRoleAssessment,
     EvidenceSource,
+    GeographicKind,
     RoleClassificationStatus,
     TableUnderstanding,
     confidence_band,
@@ -390,25 +391,42 @@ def _classify_single_column(
 
     # --- 4. Geographic ---
     geo_score = 0.0
+    geographic_kind: GeographicKind | None = None
+    geographic_range_valid: bool | None = None
     num_min, num_max = _extract_numeric_bounds(prepared_col)
     if (name_is_lat or name_is_lon) and is_numeric:
         used_name_hint = True
-        if name_is_lat and num_min is not None and num_max is not None and -90.0 <= num_min and num_max <= 90.0:
-            geo_score = 0.80
-            supporting.append("Numeric column range is within [-90, 90] and matches latitude hint.")
-        elif name_is_lon and num_min is not None and num_max is not None and -180.0 <= num_min and num_max <= 180.0:
-            geo_score = 0.80
-            supporting.append("Numeric column range is within [-180, 180] and matches longitude hint.")
+        geographic_kind = "latitude" if name_is_lat else "longitude"
+        coord_label = "Latitude" if name_is_lat else "Longitude"
+        min_bound, max_bound = (-90.0, 90.0) if name_is_lat else (-180.0, 180.0)
+        if num_min is not None and num_max is not None:
+            if min_bound <= num_min and num_max <= max_bound:
+                geo_score = 0.80
+                geographic_range_valid = True
+                supporting.append(
+                    f"Numeric column range [{num_min}, {num_max}] is within valid {coord_label.lower()} bounds [{min_bound}, {max_bound}]."
+                )
+            else:
+                geo_score = 0.50
+                geographic_range_valid = False
+                warnings.append(
+                    f"{coord_label} column range [{num_min}, {num_max}] falls outside valid bounds [{min_bound}, {max_bound}]."
+                )
         else:
             geo_score = 0.55
-            warnings.append("Coordinate-like column name found without verified numeric range bounds.")
+            geographic_range_valid = None
+            warnings.append(
+                f"{coord_label}-like column name found without verified numeric range bounds."
+            )
     elif name_is_postal and (is_integer or is_string):
         used_name_hint = True
+        geographic_kind = "postal_code"
         geo_score = 0.65
         supporting.append("Postal/zip code token on code-like column indicates geographic candidate.")
         warnings.append("Geographic meaning requires reference validation against postal/region boundaries.")
     elif name_is_geo_place and (is_string or logical_type == "categorical"):
         used_name_hint = True
+        geographic_kind = "place_dimension"
         geo_score = 0.65
         supporting.append("Categorical/string column matches structural geographic place hint.")
         if sample_summary["count"] > 0 and sample_summary["iso_country_share"] >= 0.80:
@@ -418,11 +436,15 @@ def _classify_single_column(
             warnings.append("Geographic classification relies on naming hint; external reference validation recommended.")
     elif name_is_geo_state and not name_is_status and is_string and unique_count is not None and 2 <= unique_count <= 100:
         used_name_hint = True
+        geographic_kind = "place_dimension"
         geo_score = 0.50
         warnings.append("Column name 'state' can represent either geographic region or workflow status.")
 
     if geo_score >= _ROLE_THRESHOLD:
         scores["geographic"] = _clamp_score(geo_score)
+    else:
+        geographic_kind = None
+        geographic_range_valid = None
 
     # --- 5. Status ---
     status_score = 0.0
@@ -483,6 +505,11 @@ def _classify_single_column(
             exclusion_reasons.append(
                 "Postal/zip code column is not a meaningful additive or continuous numerical measure."
             )
+        elif geographic_kind in {"latitude", "longitude"} and geographic_range_valid is not False:
+            excluded.add("measure")
+            exclusion_reasons.append(
+                f"Geographic coordinate column ({geographic_kind}) is excluded from ordinary numerical measures."
+            )
         elif "temporal" in scores:
             excluded.add("measure")
             exclusion_reasons.append("Temporal column is excluded from measure role.")
@@ -493,10 +520,14 @@ def _classify_single_column(
             exclusion_reasons.append("Constant column has no variation for numerical measure analysis.")
         else:
             if is_float:
-                measure_score = 0.88 if not (name_is_lat or name_is_lon) else 0.55
-                supporting.append(f"Prepared physical type '{arrow_type}' indicates continuous numeric data.")
-                if name_is_lat or name_is_lon:
-                    warnings.append("Geographic coordinate numeric column is usually better mapped spatially than summed.")
+                if geographic_kind in {"latitude", "longitude"} and geographic_range_valid is False:
+                    measure_score = 0.55
+                    warnings.append(
+                        f"Column name suggests {geographic_kind}, but numeric bounds fall outside valid coordinate range."
+                    )
+                else:
+                    measure_score = 0.88
+                    supporting.append(f"Prepared physical type '{arrow_type}' indicates continuous numeric data.")
             elif is_integer:
                 if (
                     uniqueness_ratio is not None
@@ -626,6 +657,7 @@ def _classify_single_column(
         primary_score < 0.60
         or (numeric_encoded_category and "measure" in ordered_roles and "dimension" in ordered_roles)
         or ("geographic" in ordered_roles and "status" in ordered_roles and name_is_geo_state)
+        or (geographic_kind in {"latitude", "longitude"} and geographic_range_valid is not True)
         or (
             "identifier" in ordered_roles
             and is_integer
@@ -663,6 +695,8 @@ def _classify_single_column(
         constant=constant,
         low_cardinality=low_cardinality,
         invalid_datetime_count=invalid_datetime_count,
+        geographic_kind=geographic_kind,
+        geographic_range_valid=geographic_range_valid,
     )
 
 

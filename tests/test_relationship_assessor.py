@@ -185,3 +185,177 @@ def test_mismatched_composite_column_lengths_are_marked_unsafe():
     )
     assert summary.unsafe_count == 1
     assert summary.relationships[0].references_valid is False
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.1 Issue 2: Conservative one-to-one relationship validation
+# ---------------------------------------------------------------------------
+
+
+def test_one_to_one_missing_child_uniqueness_is_not_recommended():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=None,
+                child_coverage=1.0,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert rel.assessment_status != "recommended"
+    assert "child-side uniqueness evidence is unavailable" in rel.rationale.lower()
+    assert "cannot be confirmed as one-to-one" in rel.rationale.lower()
+    assert any("not verified" in item.lower() for item in rel.grain_implications)
+
+
+def test_one_to_one_child_duplicates_is_not_verified_one_to_one():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=0.75,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert rel.row_multiplication_risk == "moderate"
+    assert "repeated child keys" in rel.rationale.lower()
+    assert any("not verified" in item.lower() for item in rel.grain_implications)
+
+
+def test_one_to_one_missing_parent_uniqueness_is_not_recommended():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_candidate_key=None,
+                parent_uniqueness=None,
+                child_uniqueness=1.0,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert "parent-side uniqueness evidence is unavailable" in rel.rationale.lower()
+    assert "cannot be confirmed as one-to-one" in rel.rationale.lower()
+
+
+def test_one_to_one_both_uniqueness_values_unavailable_is_unassessed():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_candidate_key=None,
+                parent_uniqueness=None,
+                child_uniqueness=None,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "unassessed"
+    assert rel.row_multiplication_risk == "unknown"
+    assert "cannot be confirmed as one-to-one" in rel.rationale.lower()
+
+
+def test_one_to_one_approximate_measurement_is_conditional():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=1.0,
+                measurement_mode="approximate",
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert "non-exact measurement mode (approximate)" in rel.rationale.lower()
+    assert any("not verified" in item.lower() for item in rel.grain_implications)
+
+
+def test_composite_one_to_one_evaluates_tuple_uniqueness_holistically():
+    manifests = {
+        "p": _manifest("p", ["k1", "k2"]),
+        "c": _manifest("c", ["k1", "k2"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k1", "k2"],
+                "c",
+                ["k1", "k2"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=None,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.relationship_kind == "composite"
+    assert rel.assessment_status == "conditional"
+    assert any("composite key tuple as a whole" in ev.lower() for ev in rel.supporting_evidence)

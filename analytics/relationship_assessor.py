@@ -401,6 +401,11 @@ def assess_relationships(
         risk: RowMultiplicationRisk = "none"
         caveats: list[str] = []
 
+        if relationship_kind == "composite":
+            supporting_evidence.append(
+                "Composite relationship uniqueness is evaluated on the composite key tuple as a whole."
+            )
+
         if relationship_type == "many_to_many":
             status = "unsafe"
             risk = "high"
@@ -430,13 +435,21 @@ def assess_relationships(
                 f"Parent-level measures from '{parent_table}' will be duplicated across matching child rows when aggregated at child grain."
             )
         elif relationship_type == "one_to_one":
-            risk = "none"
-            grain_implications.append(
-                f"Verified one-to-one join preserves row grain between '{parent_table}' and '{child_table}'."
-            )
-            aggregation_risks.append(
-                "No fan-out expected if parent and child uniqueness remain exact."
-            )
+            # Both endpoints must be separately verified unique before claiming grain preservation.
+            if parent_uniqueness is None and child_uniqueness is None:
+                status = "unassessed"
+                risk = "unknown"
+                caveats.append("both parent-side and child-side uniqueness evidence are unavailable")
+            else:
+                if parent_uniqueness is None:
+                    status = "conditional"
+                    risk = "unknown"
+                    caveats.append("parent-side uniqueness evidence is unavailable")
+                if child_uniqueness is None:
+                    status = "conditional"
+                    if risk == "none":
+                        risk = "unknown"
+                    caveats.append("child-side uniqueness evidence is unavailable")
 
         # Parent-key reliability checks
         if parent_candidate_key is False and status != "unsafe":
@@ -461,20 +474,23 @@ def assess_relationships(
                 status = "unsafe"
                 risk = "high"
                 caveats.append(f"parent uniqueness {parent_uniqueness:.4f} < 0.90")
-            elif status == "recommended":
+            elif status in {"recommended", "unassessed"}:
                 status = "conditional"
                 if risk == "none":
                     risk = "moderate"
+                caveats.append(f"parent uniqueness {parent_uniqueness:.4f} < 1.0")
+            else:
                 caveats.append(f"parent uniqueness {parent_uniqueness:.4f} < 1.0")
             aggregation_risks.append(
                 f"Duplicate parent key values in '{parent_table}' can multiply child rows."
             )
 
         if relationship_type == "one_to_one" and child_uniqueness is not None and child_uniqueness < 1.0:
-            if status == "recommended":
+            if status in {"recommended", "unassessed"}:
                 status = "conditional"
-            risk = "moderate"
-            caveats.append(f"one-to-one child uniqueness {child_uniqueness:.4f} < 1.0")
+            if risk != "high":
+                risk = "moderate"
+            caveats.append(f"child-side uniqueness {child_uniqueness:.4f} < 1.0 (repeated child keys present)")
             aggregation_risks.append(
                 f"Repeated child keys in '{child_table}' conflict with strict one-to-one assumption."
             )
@@ -536,6 +552,24 @@ def assess_relationships(
                 status = "conditional"
                 caveats.append("missing child coverage measurement")
 
+        # Populate one-to-one grain implications honestly based on final verified status.
+        if relationship_type == "one_to_one":
+            if status == "recommended":
+                grain_implications.append(
+                    f"Verified one-to-one join preserves row grain between '{parent_table}' and '{child_table}'."
+                )
+                aggregation_risks.append(
+                    "No fan-out expected because parent and child uniqueness are exactly verified."
+                )
+            else:
+                grain_implications.append(
+                    f"One-to-one grain preservation between '{parent_table}' and '{child_table}' "
+                    "is not verified because required uniqueness or measurement assumptions are unmet."
+                )
+                aggregation_risks.append(
+                    "Do not assume fan-out-free aggregation until both endpoints are verified unique with exact measurement."
+                )
+
         if status == "recommended":
             rationale = (
                 f"Relationship '{parent_table}({', '.join(parent_columns)}) -> "
@@ -551,10 +585,14 @@ def assess_relationships(
             rationale = (
                 f"Relationship is usable only conditionally due to: {', '.join(dict.fromkeys(caveats))}."
             )
+            if relationship_type == "one_to_one":
+                rationale += " The relationship cannot be confirmed as one-to-one."
         elif status == "unassessed":
             rationale = (
                 f"Relationship could not be fully assessed due to: {', '.join(dict.fromkeys(caveats)) or 'insufficient evidence'}."
             )
+            if relationship_type == "one_to_one":
+                rationale += " The relationship cannot be confirmed as one-to-one."
         else:
             rationale = (
                 f"Relationship is unsafe for automated analytical joins due to: {', '.join(dict.fromkeys(caveats)) or 'invalid evidence'}."

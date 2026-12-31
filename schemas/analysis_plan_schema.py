@@ -49,6 +49,14 @@ AnalysisPriority = Literal["high", "medium", "low"]
 PlanStatus = Literal["ready", "ready_with_limitations", "limited"]
 WarningSeverity = Literal["info", "warning", "error"]
 ConfidenceBand = Literal["high", "medium", "low", "unknown"]
+GeographicKind = Literal[
+    "latitude",
+    "longitude",
+    "place_dimension",
+    "postal_code",
+    "unspecified",
+]
+GeographicAnalysisMode = Literal["coordinate_pair", "place_based"]
 EvidenceSource = Literal[
     "prepared_profile",
     "prepared_manifest",
@@ -243,6 +251,8 @@ class ColumnRoleAssessment(BaseModel):
     constant: Optional[bool] = None
     low_cardinality: Optional[bool] = None
     invalid_datetime_count: Optional[StrictInt] = Field(default=None, ge=0)
+    geographic_kind: Optional[GeographicKind] = None
+    geographic_range_valid: Optional[bool] = None
 
     @field_validator("confidence", "missing_percentage", "uniqueness_ratio", mode="before")
     @classmethod
@@ -272,6 +282,10 @@ class ColumnRoleAssessment(BaseModel):
             raise ValueError("confidence_level must be 'unknown' when confidence is None")
         if self.confidence is not None and self.confidence_level == "unknown":
             raise ValueError("confidence_level must reflect numeric confidence when provided")
+        if self.geographic_kind is not None and "geographic" not in self.roles:
+            raise ValueError("geographic_kind requires 'geographic' in roles")
+        if self.geographic_range_valid is not None and self.geographic_kind not in {"latitude", "longitude"}:
+            raise ValueError("geographic_range_valid applies only to latitude or longitude columns")
         return self
 
 
@@ -361,6 +375,7 @@ class AnalysisCandidate(BaseModel):
     limitations: List[str] = Field(default_factory=list)
     warnings: List[str] = Field(default_factory=list)
     invalidation_reasons: List[str] = Field(default_factory=list)
+    geographic_mode: Optional[GeographicAnalysisMode] = None
 
     @model_validator(mode="after")
     def _validate_candidate(self) -> "AnalysisCandidate":
@@ -380,6 +395,8 @@ class AnalysisCandidate(BaseModel):
             raise ValueError("ineligible analysis candidate must supply invalidation_reasons")
         if self.eligibility_status == "eligible" and self.invalidation_reasons:
             raise ValueError("eligible analysis candidate must not contain invalidation_reasons")
+        if self.geographic_mode is not None and self.analysis_family != "geographic_analysis":
+            raise ValueError("geographic_mode is valid only for geographic_analysis candidates")
         return self
 
 
