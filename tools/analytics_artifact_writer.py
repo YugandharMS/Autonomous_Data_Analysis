@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from schemas.analysis_plan_schema import AnalysisPlanReport
 from schemas.analytics_schema import AnalyticsPreflightReport
+from schemas.eda_schema import EDAExecutionSummary, EDAManifest, EDARecordsArtifact
 from tools.file_manager import FileManager
 
 
@@ -163,5 +164,102 @@ def write_analysis_plan(
         ) from exc
     return {
         "analysis_plan": str(plan_path),
+        "run_manifest": str(registered_path),
+    }
+
+
+def write_eda_artifacts(
+    *,
+    run_directory: str | Path,
+    file_manager: FileManager,
+    eda_manifest: EDAManifest,
+    execution_summary: EDAExecutionSummary,
+    execution_records: EDARecordsArtifact,
+) -> dict[str, str]:
+    """Validate, atomically persist, and register Phase 3.1 EDA artifacts."""
+    if not isinstance(file_manager, FileManager):
+        raise TypeError("file_manager must be a FileManager instance")
+    if not isinstance(eda_manifest, EDAManifest):
+        raise TypeError("eda_manifest must be an EDAManifest")
+    if not isinstance(execution_summary, EDAExecutionSummary):
+        raise TypeError("execution_summary must be an EDAExecutionSummary")
+    if not isinstance(execution_records, EDARecordsArtifact):
+        raise TypeError("execution_records must be an EDARecordsArtifact")
+
+    try:
+        validated_manifest = EDAManifest.model_validate(eda_manifest.model_dump(mode="json"))
+        validated_summary = EDAExecutionSummary.model_validate(execution_summary.model_dump(mode="json"))
+        validated_records = EDARecordsArtifact.model_validate(execution_records.model_dump(mode="json"))
+    except ValidationError as exc:
+        raise AnalyticsArtifactWriterError(
+            f"EDA artifacts failed schema validation prior to persistence: {exc}"
+        ) from exc
+
+    if not (validated_manifest.run_id == validated_summary.run_id == validated_records.run_id):
+        raise AnalyticsArtifactWriterError("EDA artifact run IDs must all match")
+
+    run_dir, run_manifest, existing_artifacts = _load_registration_manifest(
+        run_directory=run_directory,
+        file_manager=file_manager,
+        expected_run_id=validated_manifest.run_id,
+        artifact_label="EDA execution",
+    )
+
+    outputs = validated_manifest.output_artifacts
+    try:
+        summary_path = file_manager.write_json(
+            run_dir,
+            outputs.eda_execution_summary,
+            validated_summary.model_dump(mode="json"),
+            overwrite=True,
+        )
+        records_path = file_manager.write_json(
+            run_dir,
+            outputs.analysis_execution_records,
+            validated_records.model_dump(mode="json"),
+            overwrite=True,
+        )
+        manifest_path = file_manager.write_json(
+            run_dir,
+            outputs.eda_manifest,
+            validated_manifest.model_dump(mode="json"),
+            overwrite=True,
+        )
+    except Exception as exc:
+        raise AnalyticsArtifactWriterError(
+            f"EDA artifacts could not be persisted: {type(exc).__name__}"
+        ) from exc
+
+    updated = dict(run_manifest)
+    updated_artifacts = dict(existing_artifacts)
+    updated_artifacts["eda_manifest"] = {
+        "path": outputs.eda_manifest,
+        "format": "json",
+    }
+    updated_artifacts["eda_execution_summary"] = {
+        "path": outputs.eda_execution_summary,
+        "format": "json",
+    }
+    updated_artifacts["analysis_execution_records"] = {
+        "path": outputs.analysis_execution_records,
+        "format": "json",
+    }
+    updated["artifacts"] = updated_artifacts
+    try:
+        registered_path = file_manager.write_json(
+            run_dir,
+            "run_manifest.json",
+            updated,
+            overwrite=True,
+        )
+    except Exception as exc:
+        raise AnalyticsArtifactWriterError(
+            "EDA artifacts were written but run_manifest.json registration failed"
+        ) from exc
+
+    return {
+        "eda_manifest": str(manifest_path),
+        "eda_execution_summary": str(summary_path),
+        "analysis_execution_records": str(records_path),
         "run_manifest": str(registered_path),
     }

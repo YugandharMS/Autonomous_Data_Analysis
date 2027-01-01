@@ -13,6 +13,12 @@ import pandas as pd
 
 from analytics.analysis_eligibility import AnalysisEligibilityConfig
 from analytics.analysis_planner import build_analysis_plan
+from analytics.eda.execution import (
+    AnalysisDispatcher,
+    EDAExecutionConfig,
+    EDAExecutor,
+    EDAFailureError,
+)
 from schemas.analysis_plan_schema import AnalysisPlanReport
 from schemas.analytics_schema import (
     AnalyticsInputReferences,
@@ -513,3 +519,53 @@ class AnalyticsAgent:
             "preflight_reused": existing_preflight is not None,
             "artifacts": artifacts,
         }
+
+    def run_eda(
+        self,
+        *,
+        run_directory: str | Path,
+        expected_run_id: str | None = None,
+        eda_config: EDAExecutionConfig | None = None,
+        dispatcher: AnalysisDispatcher | None = None,
+        selected_tables: Sequence[str] | None = None,
+        stage_callback: Callable[[str, str], None] | None = None,
+    ) -> dict[str, Any]:
+        """Execute Phase 3.1 EDA execution foundation over a planned run."""
+        active_config = (
+            eda_config
+            if eda_config is not None
+            else EDAExecutionConfig(verify_checksum=self.verify_checksum)
+        )
+        if not isinstance(active_config, EDAExecutionConfig):
+            raise AnalyticsAgentError(
+                "EDA configuration",
+                "eda_config must be an EDAExecutionConfig or None",
+            )
+        executor = EDAExecutor(
+            output_root=self.file_manager.output_root,
+            agent_name=self.agent_name,
+            agent_version=self.agent_version,
+            config=active_config,
+            dispatcher=dispatcher,
+        )
+        try:
+            result = executor.execute(
+                run_directory=run_directory,
+                expected_run_id=expected_run_id,
+                selected_tables=selected_tables,
+                stage_callback=stage_callback,
+            )
+        except EDAFailureError as exc:
+            raise AnalyticsAgentError(
+                exc.stage,
+                str(exc).split(" failed: ", 1)[-1],
+                cause=exc,
+            ) from exc
+        except Exception as exc:
+            raise AnalyticsAgentError(
+                "EDA execution",
+                str(exc) or type(exc).__name__,
+                cause=exc,
+            ) from exc
+        self._notify(stage_callback, "Workflow completion", "completed")
+        return result
