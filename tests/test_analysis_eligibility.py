@@ -274,15 +274,32 @@ def test_candidate_ids_are_deterministic_across_repeated_calls():
 
 def test_candidate_ids_handle_unicode_and_special_table_names():
     tables = [
+        _simple_table("café_data"),
+        _simple_table("café-data"),
+        _simple_table("商品データ"),
+        _simple_table("данные"),
         _simple_table("données-été 2026"),
         _simple_table("données_été_2026"),
-        _simple_table("売上データ-A"),
-        _simple_table("売上データ_A"),
     ]
     summary = assess_analysis_eligibility(tables=tables, relationship_plan=_empty_rels())
+    repeated = assess_analysis_eligibility(tables=list(reversed(tables)), relationship_plan=_empty_rels())
     ids = [c.candidate_id for c in summary.candidates]
     assert len(ids) == len(set(ids))
+    assert ids == [c.candidate_id for c in repeated.candidates]
     assert all(isinstance(cid, str) and cid for cid in ids)
+
+
+def test_candidate_id_digests_use_16_hex_characters():
+    table = _simple_table("sales-data")
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
+    for cand in summary.candidates:
+        parts = cand.candidate_id.split("__")
+        assert len(parts) == 5
+        assert parts[0] == "cand"
+        table_digest, item_digest = parts[3], parts[4]
+        assert len(table_digest) == 16
+        assert len(item_digest) == 16
+        assert all(ch in "0123456789abcdef" for ch in table_digest + item_digest)
 
 
 # ---------------------------------------------------------------------------
@@ -576,3 +593,128 @@ def test_geographic_eligibility_is_deterministic():
     first = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
     second = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
     assert first.model_dump(mode="json") == second.model_dump(mode="json")
+
+
+def _coord_col(table_name: str, name: str, position: int, kind: str, *, valid: bool | None = True):
+    return _col(
+        table_name,
+        name,
+        position,
+        ["geographic"],
+        confidence=0.80 if valid is True else 0.55,
+        confidence_level="high" if valid is True else "medium",
+        classification_status="assigned" if valid is True else "ambiguous",
+        geographic_kind=kind,
+        geographic_range_valid=valid,
+    )
+
+
+def test_pickup_and_dropoff_coordinate_pairs_match_by_semantic_stem():
+    table = _table_plan(
+        "shipments",
+        [
+            _col("shipments", "pk", 0, ["identifier"], physical_type="str", unique_count=200),
+            _coord_col("shipments", "pickup_lat", 1, "latitude"),
+            _coord_col("shipments", "dropoff_lon", 2, "longitude"),
+            _coord_col("shipments", "dropoff_lat", 3, "latitude"),
+            _coord_col("shipments", "pickup_lon", 4, "longitude"),
+            _col("shipments", "distance_val", 5, ["measure"], unique_count=150),
+        ],
+    )
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
+    geo_cands = [c for c in summary.candidates if c.analysis_family == "geographic_analysis"]
+    assert len(geo_cands) == 2
+    pair_sets = {frozenset(c.required_columns["shipments"][:2]) for c in geo_cands}
+    assert pair_sets == {
+        frozenset({"pickup_lat", "pickup_lon"}),
+        frozenset({"dropoff_lat", "dropoff_lon"}),
+    }
+    assert all(c.eligibility_status == "eligible" for c in geo_cands)
+    assert all(c.geographic_mode == "coordinate_pair" for c in geo_cands)
+
+
+def test_origin_and_destination_pairs_with_mixed_suffixes():
+    table = _table_plan(
+        "routes",
+        [
+            _col("routes", "pk", 0, ["identifier"], physical_type="str", unique_count=200),
+            _coord_col("routes", "origin_latitude", 1, "latitude"),
+            _coord_col("routes", "origin_longitude", 2, "longitude"),
+            _coord_col("routes", "destination_lat", 3, "latitude"),
+            _coord_col("routes", "destination_lng", 4, "longitude"),
+            _coord_col("routes", "stop_lat", 5, "latitude"),
+            _coord_col("routes", "stop_long", 6, "longitude"),
+            _col("routes", "metric_x", 7, ["measure"], unique_count=160),
+        ],
+    )
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
+    geo_cands = [c for c in summary.candidates if c.analysis_family == "geographic_analysis"]
+    assert len(geo_cands) == 3
+    pair_sets = {frozenset(c.required_columns["routes"][:2]) for c in geo_cands}
+    assert pair_sets == {
+        frozenset({"origin_latitude", "origin_longitude"}),
+        frozenset({"destination_lat", "destination_lng"}),
+        frozenset({"stop_lat", "stop_long"}),
+    }
+
+
+def test_ambiguous_coordinate_names_are_never_positionally_paired():
+    table = _table_plan(
+        "amb_coords",
+        [
+            _col("amb_coords", "pk", 0, ["identifier"], physical_type="str", unique_count=200),
+            _coord_col("amb_coords", "location_a_lat", 1, "latitude"),
+            _coord_col("amb_coords", "location_b_lat", 2, "latitude"),
+            _coord_col("amb_coords", "longitude_primary", 3, "longitude"),
+            _coord_col("amb_coords", "longitude_secondary", 4, "longitude"),
+            _col("amb_coords", "metric", 5, ["measure"], unique_count=150),
+        ],
+    )
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
+    geo_cands = [c for c in summary.candidates if c.analysis_family == "geographic_analysis"]
+    assert len(geo_cands) == 1
+    assert geo_cands[0].eligibility_status == "ineligible"
+    assert geo_cands[0].geographic_mode == "coordinate_pair"
+    assert any("ambiguous" in r.lower() for r in geo_cands[0].invalidation_reasons)
+
+
+def test_unmatched_coordinate_column_is_reported_alongside_valid_pair():
+    table = _table_plan(
+        "partial_coords",
+        [
+            _col("partial_coords", "pk", 0, ["identifier"], physical_type="str", unique_count=200),
+            _coord_col("partial_coords", "pickup_lat", 1, "latitude"),
+            _coord_col("partial_coords", "pickup_lon", 2, "longitude"),
+            _coord_col("partial_coords", "dropoff_lat", 3, "latitude"),
+            _col("partial_coords", "metric", 4, ["measure"], unique_count=150),
+        ],
+    )
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels())
+    geo_cands = [c for c in summary.candidates if c.analysis_family == "geographic_analysis"]
+    eligible = [c for c in geo_cands if c.eligibility_status == "eligible"]
+    ineligible = [c for c in geo_cands if c.eligibility_status == "ineligible"]
+    assert len(eligible) == 1
+    assert set(eligible[0].required_columns["partial_coords"][:2]) == {"pickup_lat", "pickup_lon"}
+    assert len(ineligible) == 1
+    assert ineligible[0].required_columns["partial_coords"] == ["dropoff_lat"]
+    assert any("no matching longitude" in r.lower() for r in ineligible[0].invalidation_reasons)
+
+
+def test_coordinate_pair_matching_happens_before_bounds_truncation():
+    table = _table_plan(
+        "bounded_coords",
+        [
+            _col("bounded_coords", "pk", 0, ["identifier"], physical_type="str", unique_count=200),
+            _coord_col("bounded_coords", "alpha_lat", 1, "latitude"),
+            _coord_col("bounded_coords", "zeta_lon", 2, "longitude"),
+            _coord_col("bounded_coords", "alpha_lon", 3, "longitude"),
+            _coord_col("bounded_coords", "zeta_lat", 4, "latitude"),
+            _col("bounded_coords", "metric", 5, ["measure"], unique_count=150),
+        ],
+    )
+    cfg = AnalysisEligibilityConfig(max_geographic_per_table=1)
+    summary = assess_analysis_eligibility(tables=[table], relationship_plan=_empty_rels(), config=cfg)
+    geo_cands = [c for c in summary.candidates if c.analysis_family == "geographic_analysis"]
+    assert len(geo_cands) == 1
+    assert set(geo_cands[0].required_columns["bounded_coords"][:2]) == {"alpha_lat", "alpha_lon"}
+    assert "geographic_analysis:bounded_coords" in summary.bounded_families

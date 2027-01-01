@@ -359,3 +359,117 @@ def test_composite_one_to_one_evaluates_tuple_uniqueness_holistically():
     assert rel.relationship_kind == "composite"
     assert rel.assessment_status == "conditional"
     assert any("composite key tuple as a whole" in ev.lower() for ev in rel.supporting_evidence)
+
+
+def test_one_to_one_missing_measurement_mode_none_is_not_recommended():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=1.0,
+                measurement_mode=None,
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert rel.row_multiplication_risk == "unknown"
+    assert "measurement mode is unavailable" in rel.rationale.lower()
+    assert "cannot be confirmed as one-to-one" in rel.rationale.lower()
+    assert any("not verified" in item.lower() for item in rel.grain_implications)
+
+
+def test_one_to_one_omitted_measurement_mode_field_is_not_recommended():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    record = _rel(
+        "p",
+        ["k"],
+        "c",
+        ["k"],
+        rel_type="one_to_one",
+        parent_uniqueness=1.0,
+        child_uniqueness=1.0,
+        measurement_mode="exact",
+    )
+    record["measurement"].pop("measurement_mode")
+    summary = assess_relationships(
+        relationship_records=[record],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert "measurement_mode" in rel.missing_evidence
+    assert "measurement mode is unavailable" in rel.rationale.lower()
+    assert any("not verified" in item.lower() for item in rel.grain_implications)
+
+
+def test_one_to_one_sampled_measurement_mode_is_conditional():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_one",
+                parent_uniqueness=1.0,
+                child_uniqueness=1.0,
+                measurement_mode="sampled",
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "conditional"
+    assert "non-exact measurement mode (sampled)" in rel.rationale.lower()
+
+
+def test_one_to_many_exact_with_repeating_child_remains_recommended():
+    manifests = {
+        "p": _manifest("p", ["k"]),
+        "c": _manifest("c", ["k"]),
+    }
+    summary = assess_relationships(
+        relationship_records=[
+            _rel(
+                "p",
+                ["k"],
+                "c",
+                ["k"],
+                rel_type="one_to_many",
+                parent_uniqueness=1.0,
+                child_uniqueness=0.4,
+                measurement_mode="exact",
+            )
+        ],
+        source_artifact="prepared_profile",
+        all_table_manifests=manifests,
+        planned_tables=["p", "c"],
+    )
+    rel = summary.relationships[0]
+    assert rel.assessment_status == "recommended"
+    assert rel.row_multiplication_risk == "moderate"
+    assert any("duplicated" in risk.lower() for risk in rel.aggregation_risks)

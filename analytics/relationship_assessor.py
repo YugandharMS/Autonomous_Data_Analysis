@@ -230,8 +230,8 @@ def assess_relationships(
         parent_coverage = _safe_ratio(measurement.get("parent_coverage"))
         overlap_count = _safe_int(measurement.get("overlap_count"))
         measurement_mode = (
-            str(measurement.get("measurement_mode"))
-            if isinstance(measurement.get("measurement_mode"), str) and measurement.get("measurement_mode")
+            str(measurement.get("measurement_mode")).strip()
+            if isinstance(measurement.get("measurement_mode"), str) and measurement.get("measurement_mode").strip()
             else None
         )
         parent_id_ev = evidence.get("parent_identifier_evidence") if isinstance(evidence.get("parent_identifier_evidence"), Mapping) else {}
@@ -502,6 +502,17 @@ def assess_relationships(
             caveats.append(f"non-exact measurement mode ({measurement_mode})")
             aggregation_risks.append(
                 "Approximate relationship measurement cannot guarantee exact key uniqueness or coverage."
+            )
+        elif relationship_type == "one_to_one" and measurement_mode is None:
+            if status == "recommended":
+                status = "conditional"
+            if risk == "none":
+                risk = "unknown"
+            caveats.append(
+                "measurement mode is unavailable; exact uniqueness measurement is not established"
+            )
+            aggregation_risks.append(
+                "Missing measurement mode prevents confirming whether one-to-one uniqueness evidence is exact or approximate."
             )
 
         if child_coverage is not None and child_coverage < 0.95:

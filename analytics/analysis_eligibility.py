@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from schemas.analysis_plan_schema import (
     AnalysisCandidate,
@@ -115,20 +117,118 @@ def _candidate_id(
 ) -> str:
     """Build a deterministic, collision-resistant candidate ID using SHA-256."""
     slug = _table_slug(table_name)
-    table_digest = hashlib.sha256(table_name.encode("utf-8")).hexdigest()[:8]
+    table_digest = hashlib.sha256(table_name.encode("utf-8")).hexdigest()[:16]
     identity_payload = json.dumps(
         {
             "family": family,
             "table": table_name,
-            "columns": list(columns),
+            "columns": sorted(columns),
             "qualifier": qualifier,
         },
         ensure_ascii=False,
         separators=(",", ":"),
         sort_keys=True,
     )
-    item_digest = hashlib.sha256(identity_payload.encode("utf-8")).hexdigest()[:8]
+    item_digest = hashlib.sha256(identity_payload.encode("utf-8")).hexdigest()[:16]
     return f"cand__{family}__{slug}__{table_digest}__{item_digest}"
+
+
+_LAT_SUFFIX_RE = re.compile(r"^(?P<stem>.+?)[_\W]+(?:lat|latitude)$", re.IGNORECASE)
+_LON_SUFFIX_RE = re.compile(r"^(?P<stem>.+?)[_\W]+(?:lon|lng|long|longitude)$", re.IGNORECASE)
+_BARE_LAT_RE = re.compile(r"^(?:lat|latitude)$", re.IGNORECASE)
+_BARE_LON_RE = re.compile(r"^(?:lon|lng|long|longitude)$", re.IGNORECASE)
+
+
+def _normalize_stem(raw_stem: str) -> str:
+    return re.sub(r"[_\W]+", "_", raw_stem.strip().lower()).strip("_")
+
+
+def _coordinate_stem(column_name: str, kind: Literal["latitude", "longitude"]) -> str | None:
+    """Extract normalized location stem from a coordinate column name, if unambiguous."""
+    stripped = column_name.strip()
+    if kind == "latitude":
+        if _BARE_LAT_RE.fullmatch(stripped):
+            return ""
+        match = _LAT_SUFFIX_RE.fullmatch(stripped)
+    else:
+        if _BARE_LON_RE.fullmatch(stripped):
+            return ""
+        match = _LON_SUFFIX_RE.fullmatch(stripped)
+    if match is None:
+        return None
+    normalized = _normalize_stem(match.group("stem"))
+    return normalized if normalized else None
+
+
+def _match_coordinate_pairs(
+    lat_cols: Sequence[ColumnRoleAssessment],
+    lon_cols: Sequence[ColumnRoleAssessment],
+) -> tuple[
+    list[tuple[ColumnRoleAssessment, ColumnRoleAssessment]],
+    list[ColumnRoleAssessment],
+    list[ColumnRoleAssessment],
+    list[ColumnRoleAssessment],
+    list[ColumnRoleAssessment],
+]:
+    """Deterministically pair same-table latitude/longitude columns without positional guessing."""
+    if len(lat_cols) == 1 and len(lon_cols) == 1:
+        return [(lat_cols[0], lon_cols[0])], [], [], [], []
+
+    lat_by_stem: dict[str, list[ColumnRoleAssessment]] = {}
+    for col in sorted(lat_cols, key=lambda c: c.column_name):
+        stem = _coordinate_stem(col.column_name, "latitude")
+        if stem is not None:
+            lat_by_stem.setdefault(stem, []).append(col)
+
+    lon_by_stem: dict[str, list[ColumnRoleAssessment]] = {}
+    for col in sorted(lon_cols, key=lambda c: c.column_name):
+        stem = _coordinate_stem(col.column_name, "longitude")
+        if stem is not None:
+            lon_by_stem.setdefault(stem, []).append(col)
+
+    paired: list[tuple[ColumnRoleAssessment, ColumnRoleAssessment]] = []
+    ambiguous_lat: list[ColumnRoleAssessment] = []
+    ambiguous_lon: list[ColumnRoleAssessment] = []
+    matched_lat_names: set[str] = set()
+    matched_lon_names: set[str] = set()
+
+    common_stems = sorted(set(lat_by_stem) & set(lon_by_stem))
+    for stem in common_stems:
+        lats = lat_by_stem[stem]
+        lons = lon_by_stem[stem]
+        if len(lats) == 1 and len(lons) == 1:
+            paired.append((lats[0], lons[0]))
+            matched_lat_names.add(lats[0].column_name)
+            matched_lon_names.add(lons[0].column_name)
+        else:
+            ambiguous_lat.extend(lats)
+            ambiguous_lon.extend(lons)
+            matched_lat_names.update(c.column_name for c in lats)
+            matched_lon_names.update(c.column_name for c in lons)
+
+    remaining_lat = sorted(
+        (c for c in lat_cols if c.column_name not in matched_lat_names),
+        key=lambda c: c.column_name,
+    )
+    remaining_lon = sorted(
+        (c for c in lon_cols if c.column_name not in matched_lon_names),
+        key=lambda c: c.column_name,
+    )
+
+    unmatched_lat: list[ColumnRoleAssessment] = []
+    unmatched_lon: list[ColumnRoleAssessment] = []
+    if remaining_lat and remaining_lon:
+        # Never pair unresolved multiple coordinates by sorted list position.
+        ambiguous_lat.extend(remaining_lat)
+        ambiguous_lon.extend(remaining_lon)
+    else:
+        unmatched_lat = remaining_lat
+        unmatched_lon = remaining_lon
+
+    paired.sort(key=lambda pair: (pair[0].column_name, pair[1].column_name))
+    ambiguous_lat.sort(key=lambda c: c.column_name)
+    ambiguous_lon.sort(key=lambda c: c.column_name)
+    return paired, unmatched_lat, unmatched_lon, ambiguous_lat, ambiguous_lon
 
 
 def _make_ineligible(
@@ -677,10 +777,13 @@ def assess_analysis_eligibility(
                     )
                 )
             elif lat_cols and lon_cols:
-                pair_count = min(len(lat_cols), len(lon_cols))
-                if pair_count > geo_limit:
+                # Match ALL pairs deterministically before applying candidate bounds.
+                paired_coords, unmatched_lat, unmatched_lon, ambiguous_lat, ambiguous_lon = (
+                    _match_coordinate_pairs(lat_cols, lon_cols)
+                )
+                if len(paired_coords) > geo_limit:
                     bounded_families.append(f"geographic_analysis:{tname}")
-                for lat, lon in zip(lat_cols[:geo_limit], lon_cols[:geo_limit]):
+                for lat, lon in paired_coords[:geo_limit]:
                     geo_emitted += 1
                     pair_cols = [lat.column_name, lon.column_name]
                     invalid_reasons: list[str] = []
@@ -765,6 +868,75 @@ def assess_analysis_eligibility(
                             limitations=list(dict.fromkeys(limitations)),
                             warnings=list(dict.fromkeys([*lat_warn, *lon_warn])),
                             invalidation_reasons=[],
+                            geographic_mode="coordinate_pair",
+                        )
+                    )
+
+                if ambiguous_lat or ambiguous_lon:
+                    amb_cols = sorted(
+                        {*(c.column_name for c in ambiguous_lat), *(c.column_name for c in ambiguous_lon)}
+                    )
+                    candidates.append(
+                        _make_ineligible(
+                            candidate_id=_candidate_id(
+                                "geographic_analysis",
+                                tname,
+                                columns=tuple(amb_cols),
+                                qualifier="coordinate_ambiguous_pairing",
+                            ),
+                            family="geographic_analysis",
+                            table_name=tname,
+                            required_columns={tname: amb_cols},
+                            reason=(
+                                f"Coordinate pairing is ambiguous in '{tname}' for columns "
+                                f"({', '.join(amb_cols)}); multiple latitude/longitude columns could not "
+                                "be matched unambiguously by semantic stem."
+                            ),
+                            prerequisites=["Use matching location-name stems (e.g., pickup_lat and pickup_lon) to disambiguate coordinate pairs."],
+                            geographic_mode="coordinate_pair",
+                        )
+                    )
+
+                if unmatched_lat:
+                    um_lat_cols = [c.column_name for c in unmatched_lat]
+                    candidates.append(
+                        _make_ineligible(
+                            candidate_id=_candidate_id(
+                                "geographic_analysis",
+                                tname,
+                                columns=tuple(um_lat_cols),
+                                qualifier="coordinate_missing_longitude",
+                            ),
+                            family="geographic_analysis",
+                            table_name=tname,
+                            required_columns={tname: um_lat_cols},
+                            reason=(
+                                f"Unmatched latitude column(s) ({', '.join(um_lat_cols)}) in '{tname}' "
+                                "have no matching longitude column in the same table."
+                            ),
+                            prerequisites=["Matching latitude and longitude columns within the same prepared table."],
+                            geographic_mode="coordinate_pair",
+                        )
+                    )
+
+                if unmatched_lon:
+                    um_lon_cols = [c.column_name for c in unmatched_lon]
+                    candidates.append(
+                        _make_ineligible(
+                            candidate_id=_candidate_id(
+                                "geographic_analysis",
+                                tname,
+                                columns=tuple(um_lon_cols),
+                                qualifier="coordinate_missing_latitude",
+                            ),
+                            family="geographic_analysis",
+                            table_name=tname,
+                            required_columns={tname: um_lon_cols},
+                            reason=(
+                                f"Unmatched longitude column(s) ({', '.join(um_lon_cols)}) in '{tname}' "
+                                "have no matching latitude column in the same table."
+                            ),
+                            prerequisites=["Matching latitude and longitude columns within the same prepared table."],
                             geographic_mode="coordinate_pair",
                         )
                     )
