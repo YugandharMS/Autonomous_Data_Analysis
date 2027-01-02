@@ -1,4 +1,4 @@
-"""Coordinator for Phase 3.1 EDA execution foundation."""
+"""Coordinator for EDA task validation, dispatch, and result persistence."""
 
 from __future__ import annotations
 
@@ -44,10 +44,17 @@ from .execution_status import (
     build_task_id,
     sanitize_error_message,
 )
+from analytics.eda.descriptive.handlers import register_descriptive_handlers
 
 
 logger = logging.getLogger(__name__)
 _PRIORITY_RANK: dict[str, int] = {"high": 0, "medium": 1, "low": 2}
+_FAMILY_RANK = {
+    "numerical_descriptive": 0,
+    "distribution": 1,
+    "categorical_descriptive": 2,
+    "missingness": 3,
+}
 
 
 class EDAExecutor:
@@ -78,6 +85,9 @@ class EDAExecutor:
         self.agent_version = agent_version
         self.config = config or EDAExecutionConfig()
         self.dispatcher = dispatcher or AnalysisDispatcher()
+        self._descriptive_enabled = dispatcher is None
+        if self._descriptive_enabled:
+            register_descriptive_handlers(self.dispatcher)
 
     def _notify(
         self,
@@ -207,24 +217,10 @@ class EDAExecutor:
         reader: PreparedDataReader,
     ) -> dict[str, Any]:
         available_tables = set(reader.list_tables())
-        for table_name in plan.planning_scope.planned_tables:
-            if table_name not in available_tables:
-                raise EDAFailureError(
-                    "Plan consistency validation",
-                    f"analysis_plan references table '{table_name}' missing from prepared_data_manifest.json",
-                )
-        for table_plan in plan.tables:
-            meta = reader.get_table_metadata(table_plan.table_name)
-            manifest_cols = {col.name for col in meta.column_schema}
-            for col_name in table_plan.understanding.ordered_columns:
-                if col_name not in manifest_cols:
-                    raise EDAFailureError(
-                        "Plan consistency validation",
-                        f"analysis_plan references column '{col_name}' missing from prepared schema of '{table_plan.table_name}'",
-                    )
         return {
             name: reader.get_table_metadata(name)
             for name in sorted(plan.planning_scope.planned_tables)
+            if name in available_tables
         }
 
     @staticmethod
@@ -232,6 +228,9 @@ class EDAExecutor:
         plan: AnalysisPlanReport,
         *,
         selected_tables: Sequence[str] | None,
+        table_metadata: dict[str, Any],
+        selected_columns: dict[str, list[str]] | None = None,
+        descriptive_enabled: bool = False,
     ) -> tuple[list[EDATaskSpec], dict[str, list[str]]]:
         """Build deterministically ordered execution tasks from Phase 2 candidates."""
         selected_set: set[str] | None = None
@@ -268,43 +267,142 @@ class EDAExecutor:
 
         invalidation_by_candidate: dict[str, list[str]] = {}
         tasks: list[EDATaskSpec] = []
-        for candidate in plan.analysis_plan.candidates:
-            if selected_set is not None and not set(candidate.table_scope).issubset(selected_set):
-                continue
-            parameters: dict[str, object] = {}
-            if candidate.geographic_mode is not None:
-                parameters["geographic_mode"] = candidate.geographic_mode
+        def append_task(
+            *,
+            source_candidate_id: str,
+            analysis_family: str,
+            table_scope: Sequence[str],
+            required_columns: dict[str, list[str]],
+            eligibility_status: str,
+            execution_owner: str,
+            execution_priority: str,
+            parameters: dict[str, object] | None = None,
+        ) -> None:
+            normalized_params = dict(parameters or {})
+            if selected_set is not None and not set(table_scope).issubset(selected_set):
+                normalized_params["selection_excluded"] = True
+                normalized_params["selection_reason"] = "Task is outside selected_tables."
+            if selected_columns is not None and any(
+                column not in selected_columns.get(table, [])
+                for table, cols in required_columns.items()
+                for column in cols
+            ):
+                normalized_params["selection_excluded"] = True
+                normalized_params["selection_reason"] = "Task column is outside selected_columns."
+            if (
+                selected_columns is not None
+                and analysis_family == "missingness"
+                and not required_columns.get(next(iter(table_scope)), [])
+            ):
+                normalized_params["selection_excluded"] = True
+                normalized_params["selection_reason"] = "No columns are included in selected_columns for this table."
             task_id = build_task_id(
                 run_id=plan.run_id,
-                source_candidate_id=candidate.candidate_id,
-                analysis_family=candidate.analysis_family,
-                table_scope=candidate.table_scope,
-                required_columns=candidate.required_columns,
+                source_candidate_id=source_candidate_id,
+                analysis_family=analysis_family,
+                table_scope=table_scope,
+                required_columns=required_columns,
             )
             tasks.append(
                 EDATaskSpec(
                     task_id=task_id,
-                    source_candidate_id=candidate.candidate_id,
-                    analysis_family=candidate.analysis_family,
-                    table_scope=sorted(candidate.table_scope),
+                    source_candidate_id=source_candidate_id,
+                    analysis_family=analysis_family,
+                    table_scope=sorted(table_scope),
                     required_columns={
                         table: sorted(cols)
-                        for table, cols in sorted(candidate.required_columns.items())
+                        for table, cols in sorted(required_columns.items())
                     },
-                    eligibility_status=candidate.eligibility_status,
-                    execution_owner=candidate.execution_owner,
-                    execution_priority=candidate.execution_priority,
-                    parameters=parameters,
+                    eligibility_status=eligibility_status,
+                    execution_owner=execution_owner,
+                    execution_priority=execution_priority,
+                    parameters=normalized_params,
                 )
+            )
+
+        for candidate in plan.analysis_plan.candidates:
+            base_params: dict[str, object] = {}
+            if candidate.geographic_mode is not None:
+                base_params["geographic_mode"] = candidate.geographic_mode
+            if descriptive_enabled and candidate.eligibility_status != "ineligible":
+                if candidate.analysis_family == "numerical_distribution":
+                    has_columns = False
+                    for table in candidate.table_scope:
+                        for column in candidate.required_columns.get(table, []):
+                            has_columns = True
+                            for family in ("numerical_descriptive", "distribution"):
+                                append_task(
+                                    source_candidate_id=candidate.candidate_id,
+                                    analysis_family=family,
+                                    table_scope=[table],
+                                    required_columns={table: [column]},
+                                    eligibility_status=candidate.eligibility_status,
+                                    execution_owner=candidate.execution_owner,
+                                    execution_priority=candidate.execution_priority,
+                                    parameters=base_params,
+                                )
+                    if has_columns:
+                        if candidate.invalidation_reasons:
+                            invalidation_by_candidate[candidate.candidate_id] = list(candidate.invalidation_reasons)
+                        continue
+                elif candidate.analysis_family == "categorical_frequency":
+                    has_columns = False
+                    for table in candidate.table_scope:
+                        for column in candidate.required_columns.get(table, []):
+                            has_columns = True
+                            append_task(
+                                source_candidate_id=candidate.candidate_id,
+                                analysis_family="categorical_descriptive",
+                                table_scope=[table],
+                                required_columns={table: [column]},
+                                eligibility_status=candidate.eligibility_status,
+                                execution_owner=candidate.execution_owner,
+                                execution_priority=candidate.execution_priority,
+                                parameters=base_params,
+                            )
+                    if has_columns:
+                        if candidate.invalidation_reasons:
+                            invalidation_by_candidate[candidate.candidate_id] = list(candidate.invalidation_reasons)
+                        continue
+            append_task(
+                source_candidate_id=candidate.candidate_id,
+                analysis_family=candidate.analysis_family,
+                table_scope=candidate.table_scope,
+                required_columns=candidate.required_columns,
+                eligibility_status=candidate.eligibility_status,
+                execution_owner=candidate.execution_owner,
+                execution_priority=candidate.execution_priority,
+                parameters=base_params,
             )
             if candidate.invalidation_reasons:
                 invalidation_by_candidate[candidate.candidate_id] = list(candidate.invalidation_reasons)
 
+        if descriptive_enabled:
+            for table_name in plan.planning_scope.planned_tables:
+                metadata = table_metadata.get(table_name)
+                columns = (
+                    [column.name for column in metadata.column_schema]
+                    if metadata is not None
+                    else []
+                )
+                if selected_columns is not None:
+                    columns = [column for column in columns if column in selected_columns.get(table_name, [])]
+                append_task(
+                    source_candidate_id=f"derived_missingness::{table_name}",
+                    analysis_family="missingness",
+                    table_scope=[table_name],
+                    required_columns={table_name: columns},
+                    eligibility_status="eligible",
+                    execution_owner="phase_3",
+                    execution_priority="low",
+                )
+
         tasks.sort(
             key=lambda task: (
-                _PRIORITY_RANK.get(task.execution_priority, 99),
-                task.analysis_family,
                 tuple(task.table_scope),
+                _PRIORITY_RANK.get(task.execution_priority, 99),
+                _FAMILY_RANK.get(task.analysis_family, 10),
+                task.analysis_family,
                 task.source_candidate_id,
                 task.task_id,
             )
@@ -321,6 +419,7 @@ class EDAExecutor:
         limitations: Sequence[str],
         duration_ms: float,
         config: EDAExecutionConfig,
+        selected_task_count: int,
     ) -> EDAExecutionSummary:
         counts = {"success": 0, "skipped": 0, "failed": 0}
         counts_by_family: dict[str, dict[str, int]] = {}
@@ -334,6 +433,7 @@ class EDAExecutor:
 
         total_planned = len(tasks)
         total_eligible = sum(1 for task in tasks if task.eligibility_status == "eligible")
+        total_conditional = sum(1 for task in tasks if task.eligibility_status == "conditional")
 
         if not config.enabled:
             overall: EDARunStatus = "skipped"
@@ -357,6 +457,11 @@ class EDAExecutor:
             overall_status=overall,
             total_planned_tasks=total_planned,
             total_eligible_tasks=total_eligible,
+            total_conditional_tasks=total_conditional,
+            total_selected_tasks=selected_task_count,
+            total_successful_tasks=counts["success"],
+            total_skipped_tasks=counts["skipped"],
+            total_failed_tasks=counts["failed"],
             successful_tasks=counts["success"],
             skipped_tasks=counts["skipped"],
             failed_tasks=counts["failed"],
@@ -373,9 +478,10 @@ class EDAExecutor:
         run_directory: str | Path,
         expected_run_id: str | None = None,
         selected_tables: Sequence[str] | None = None,
+        selected_columns: dict[str, Sequence[str]] | None = None,
         stage_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
-        """Run Phase 3.1 validation, task dispatch, and artifact persistence."""
+        """Run validated Phase 3 EDA dispatch and artifact persistence."""
         started_wall = datetime.now(timezone.utc)
         started_perf = time.perf_counter()
 
@@ -440,6 +546,45 @@ class EDAExecutor:
             started_at=started_wall,
             provenance=provenance_meta,
         )
+        normalized_selected_columns: dict[str, list[str]] | None = None
+        if selected_columns is not None:
+            if not isinstance(selected_columns, dict) or not selected_columns:
+                raise EDAFailureError(
+                    "Column selection",
+                    "selected_columns must be a non-empty table-to-columns mapping or None",
+                )
+            normalized_selected_columns = {}
+            for table_name, columns in selected_columns.items():
+                if table_name not in plan.planning_scope.planned_tables:
+                    raise EDAFailureError(
+                        "Column selection",
+                        f"table '{table_name}' is not present in analysis_plan planned_tables",
+                    )
+                if isinstance(columns, (str, bytes)) or not isinstance(columns, Sequence):
+                    raise EDAFailureError(
+                        "Column selection",
+                        f"selected columns for table '{table_name}' must be a sequence",
+                    )
+                names = list(columns)
+                if any(not isinstance(name, str) or not name.strip() for name in names):
+                    raise EDAFailureError(
+                        "Column selection",
+                        f"selected columns for table '{table_name}' must be non-empty strings",
+                    )
+                if len(names) != len(set(names)):
+                    raise EDAFailureError(
+                        "Column selection",
+                        f"selected columns for table '{table_name}' must not contain duplicates",
+                    )
+                metadata = table_metadata.get(table_name)
+                known_columns = {column.name for column in metadata.column_schema} if metadata else set()
+                unknown = [name for name in names if name not in known_columns]
+                if unknown:
+                    raise EDAFailureError(
+                        "Column selection",
+                        f"selected column '{unknown[0]}' is not present in prepared metadata for table '{table_name}'",
+                    )
+                normalized_selected_columns[table_name] = names
 
         warnings: list[str] = []
         limitations: list[str] = list(plan.limitations)
@@ -448,14 +593,20 @@ class EDAExecutor:
         if preflight is None:
             warnings.append("agent_2/analytics_preflight.json was not present; upstream validation used PreparedDataReader.")
 
-        tasks, invalidation_by_candidate = self._build_tasks(plan, selected_tables=selected_tables)
+        tasks, invalidation_by_candidate = self._build_tasks(
+            plan,
+            selected_tables=selected_tables,
+            table_metadata=table_metadata,
+            selected_columns=normalized_selected_columns,
+            descriptive_enabled=self._descriptive_enabled,
+        )
         if not self.dispatcher.supported_families():
             warnings.append(
-                "No statistical analysis handlers are registered in Phase 3.1; unsupported tasks are recorded as skipped."
+                "No statistical analysis handlers are registered; eligible tasks cannot produce analytical results."
             )
 
         logger.info(
-            "Starting Phase 3.1 EDA execution foundation",
+            "Starting EDA execution",
             extra={
                 "run_id": reader.run_id,
                 "planned_task_count": len(tasks),
@@ -465,93 +616,93 @@ class EDAExecutor:
         )
 
         records: list[EDAExecutionRecord] = []
+        selected_task_count = sum(
+            1
+            for task in tasks
+            if self.config.enabled
+            and task.parameters.get("selection_excluded") is not True
+            and (
+                task.eligibility_status == "eligible"
+                or (
+                    task.eligibility_status == "conditional"
+                    and self.config.include_conditional_candidates
+                )
+            )
+        )
+        reference_errors_by_task = {
+            task.task_id: context.validate_references(
+                table_scope=task.table_scope,
+                required_columns=task.required_columns,
+            )
+            for task in tasks
+        }
         self._notify(stage_callback, "EDA task dispatch", "running")
         try:
             for task in tasks:
                 file_refs = context.prepared_file_references(task.table_scope)
-                if not self.config.enabled:
-                    records.append(
-                        build_execution_record(
-                            task=task,
-                            status="skipped",
-                            run_id=reader.run_id,
-                            prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
-                            prepared_file_references=file_refs,
-                            skip_reason="EDA execution is disabled by configuration.",
-                            execution_mode="not_executed",
-                        )
+                ref_errors = reference_errors_by_task[task.task_id]
+                if ref_errors:
+                    record = build_execution_record(
+                        task=task,
+                        status="failed",
+                        run_id=reader.run_id,
+                        prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
+                        prepared_file_references=file_refs,
+                        error=EDAErrorInfo(
+                            error_type="ReferenceValidationError",
+                            message="; ".join(ref_errors),
+                            stage="Task reference validation",
+                        ),
+                        execution_mode="not_executed",
                     )
-                    continue
-
-                if task.eligibility_status == "ineligible":
+                elif task.parameters.get("selection_excluded") is True:
+                    record = build_execution_record(
+                        task=task,
+                        status="skipped",
+                        run_id=reader.run_id,
+                        prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
+                        prepared_file_references=file_refs,
+                        skip_reason=str(
+                            task.parameters.get("selection_reason", "Task excluded by execution selection.")
+                        ),
+                        execution_mode="not_executed",
+                    )
+                elif not self.config.enabled:
+                    record = build_execution_record(
+                        task=task,
+                        status="skipped",
+                        run_id=reader.run_id,
+                        prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
+                        prepared_file_references=file_refs,
+                        skip_reason="EDA execution is disabled by configuration.",
+                        execution_mode="not_executed",
+                    )
+                elif task.eligibility_status == "ineligible":
                     reasons = invalidation_by_candidate.get(
                         task.source_candidate_id,
                         ["Task was marked ineligible by Phase 2 analysis planning."],
                     )
-                    records.append(
-                        build_execution_record(
-                            task=task,
-                            status="skipped",
-                            run_id=reader.run_id,
-                            prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
-                            prepared_file_references=file_refs,
-                            skip_reason="; ".join(reasons),
-                            execution_mode="not_executed",
-                        )
+                    record = build_execution_record(
+                        task=task,
+                        status="skipped",
+                        run_id=reader.run_id,
+                        prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
+                        prepared_file_references=file_refs,
+                        skip_reason="; ".join(reasons),
+                        execution_mode="not_executed",
                     )
-                    continue
-
-                if (
-                    task.eligibility_status == "conditional"
-                    and not self.config.include_conditional_candidates
-                ):
-                    records.append(
-                        build_execution_record(
-                            task=task,
-                            status="skipped",
-                            run_id=reader.run_id,
-                            prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
-                            prepared_file_references=file_refs,
-                            skip_reason="Conditional candidates are disabled by EDA execution configuration.",
-                            execution_mode="not_executed",
-                        )
+                elif task.eligibility_status == "conditional" and not self.config.include_conditional_candidates:
+                    record = build_execution_record(
+                        task=task,
+                        status="skipped",
+                        run_id=reader.run_id,
+                        prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
+                        prepared_file_references=file_refs,
+                        skip_reason="Conditional candidates are disabled by EDA execution configuration.",
+                        execution_mode="not_executed",
                     )
-                    continue
-
-                # Skip unsupported families without loading prepared Parquet files.
-                if not self.dispatcher.is_supported(task.analysis_family):
-                    if not self.config.record_unsupported_as_skipped:
-                        records.append(
-                            build_execution_record(
-                                task=task,
-                                status="failed",
-                                run_id=reader.run_id,
-                                prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
-                                prepared_file_references=file_refs,
-                                error=EDAErrorInfo(
-                                    error_type="UnsupportedAnalysisFamilyError",
-                                    message=(
-                                        f"No handler registered for analysis family '{task.analysis_family}'."
-                                    ),
-                                    stage="Task dispatch",
-                                ),
-                                execution_mode="not_executed",
-                            )
-                        )
-                    else:
-                        records.append(self.dispatcher.dispatch(task, context))
                 else:
-                    # Ensure required tables are validated/loadable via PreparedDataReader before dispatch.
-                    load_error: Exception | None = None
-                    for table_name in task.table_scope:
-                        if table_name not in table_metadata:
-                            continue
-                        try:
-                            context.get_table(table_name)
-                        except Exception as exc:
-                            load_error = exc
-                            break
-                    if load_error is not None:
+                    if not self.dispatcher.is_supported(task.analysis_family) and not self.config.record_unsupported_as_skipped:
                         record = build_execution_record(
                             task=task,
                             status="failed",
@@ -559,23 +710,27 @@ class EDAExecutor:
                             prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
                             prepared_file_references=file_refs,
                             error=EDAErrorInfo(
-                                error_type=type(load_error).__name__,
-                                message=sanitize_error_message(load_error),
-                                stage="Prepared table loading",
+                                error_type="UnsupportedAnalysisFamilyError",
+                                message=f"No handler registered for analysis family '{task.analysis_family}'.",
+                                stage="Task dispatch",
                             ),
                             execution_mode="not_executed",
                         )
-                        records.append(record)
                     else:
-                        records.append(self.dispatcher.dispatch(task, context))
-
-                if records[-1].status == "failed" and not self.config.continue_on_task_error:
+                        record = self.dispatcher.dispatch(
+                            task,
+                            context,
+                            references_validated=True,
+                        )
+                records.append(record)
+                if record.status == "failed" and not self.config.continue_on_task_error:
                     warnings.append(
                         f"Execution halted after task '{task.task_id}' failed (continue_on_task_error=False)."
                     )
                     break
 
             load_diagnostics = context.load_counts
+            family_results = context.family_results()
         finally:
             context.release_all()
 
@@ -589,11 +744,24 @@ class EDAExecutor:
                 records.append(
                     build_execution_record(
                         task=task,
-                        status="skipped",
+                        status="failed" if reference_errors_by_task[task.task_id] else "skipped",
                         run_id=reader.run_id,
                         prepared_data_manifest_ref=source_artifacts.prepared_data_manifest,
                         prepared_file_references=context.prepared_file_references(task.table_scope),
-                        skip_reason="Skipped because execution stopped after an earlier task failure.",
+                        error=(
+                            EDAErrorInfo(
+                                error_type="ReferenceValidationError",
+                                message="; ".join(reference_errors_by_task[task.task_id]),
+                                stage="Task reference validation",
+                            )
+                            if reference_errors_by_task[task.task_id]
+                            else None
+                        ),
+                        skip_reason=(
+                            None
+                            if reference_errors_by_task[task.task_id]
+                            else "Skipped because execution stopped after an earlier task failure."
+                        ),
                         execution_mode="not_executed",
                     )
                 )
@@ -611,6 +779,7 @@ class EDAExecutor:
             limitations=limitations,
             duration_ms=duration_ms,
             config=self.config,
+            selected_task_count=selected_task_count,
         )
         records_artifact = EDARecordsArtifact(
             schema_version=EDA_SCHEMA_VERSION,
@@ -632,6 +801,11 @@ class EDAExecutor:
             summary_counts={
                 "total_planned_tasks": summary.total_planned_tasks,
                 "total_eligible_tasks": summary.total_eligible_tasks,
+                "total_conditional_tasks": summary.total_conditional_tasks,
+                "total_selected_tasks": summary.total_selected_tasks,
+                "total_successful_tasks": summary.total_successful_tasks,
+                "total_skipped_tasks": summary.total_skipped_tasks,
+                "total_failed_tasks": summary.total_failed_tasks,
                 "successful_tasks": summary.successful_tasks,
                 "skipped_tasks": summary.skipped_tasks,
                 "failed_tasks": summary.failed_tasks,
@@ -648,6 +822,7 @@ class EDAExecutor:
                 eda_manifest=eda_manifest,
                 execution_summary=summary,
                 execution_records=records_artifact,
+                family_results=family_results,
             )
         except AnalyticsArtifactWriterError as exc:
             self._notify(stage_callback, "EDA artifact persistence", "failed")
@@ -655,7 +830,7 @@ class EDAExecutor:
         self._notify(stage_callback, "EDA artifact persistence", "completed")
 
         logger.info(
-            "Completed Phase 3.1 EDA execution foundation",
+            "Completed EDA execution",
             extra={
                 "run_id": reader.run_id,
                 "overall_status": summary.overall_status,

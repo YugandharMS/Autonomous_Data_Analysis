@@ -36,11 +36,7 @@ class EDAFailureError(RuntimeError):
 
 @dataclass(frozen=True)
 class EDAExecutionConfig:
-    """Execution-level controls for Phase 3.1 EDA foundation.
-
-    This configuration intentionally controls orchestration behavior only and
-    does not contain statistical algorithm parameters or Agent 1 cleaning flags.
-    """
+    """Execution and bounded Phase 3.2 descriptive-analysis controls."""
 
     enabled: bool = True
     continue_on_task_error: bool = True
@@ -48,8 +44,26 @@ class EDAExecutionConfig:
     record_execution_metadata: bool = True
     record_unsupported_as_skipped: bool = True
     max_loaded_tables: int = 1
-    include_conditional_candidates: bool = True
+    include_conditional_candidates: bool = False
     persist_diagnostics: bool = False
+    quantile_interpolation: str = "linear"
+    variance_ddof: int = 1
+    minimum_rows_for_skewness: int = 3
+    minimum_rows_for_kurtosis: int = 4
+    maximum_tied_modes: int = 5
+    top_n_categories: int = 10
+    rare_category_max_count: int = 5
+    rare_category_max_percentage: float = 1.0
+    maximum_cardinality_for_entropy: int = 10000
+    maximum_rare_categories: int = 100
+    maximum_missingness_pattern_rows: int = 10000
+    maximum_missingness_pattern_columns: int = 20
+    maximum_pairwise_missingness_columns: int = 50
+    maximum_missingness_patterns: int = 20
+    row_completeness_chunk_size: int = 10000
+    histogram_bins: int = 20
+    maximum_histogram_bins: int = 100
+    skewness_threshold: float = 0.5
 
     def __post_init__(self) -> None:
         bool_fields = (
@@ -70,6 +84,63 @@ class EDAExecutionConfig:
             or self.max_loaded_tables < 1
         ):
             raise ValueError("max_loaded_tables must be a positive integer")
+        if self.quantile_interpolation not in {"linear", "lower", "higher", "midpoint", "nearest"}:
+            raise ValueError("quantile_interpolation must be a supported pandas interpolation method")
+        integer_limits = (
+            "minimum_rows_for_skewness",
+            "minimum_rows_for_kurtosis",
+            "maximum_tied_modes",
+            "top_n_categories",
+            "maximum_cardinality_for_entropy",
+            "maximum_rare_categories",
+            "maximum_missingness_pattern_rows",
+            "maximum_missingness_pattern_columns",
+            "maximum_pairwise_missingness_columns",
+            "maximum_missingness_patterns",
+            "row_completeness_chunk_size",
+            "histogram_bins",
+            "maximum_histogram_bins",
+        )
+        for field_name in integer_limits:
+            value = getattr(self, field_name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{field_name} must be a positive integer")
+        maximums = {
+            "minimum_rows_for_skewness": 1000000,
+            "minimum_rows_for_kurtosis": 1000000,
+            "maximum_tied_modes": 100,
+            "top_n_categories": 100,
+            "maximum_cardinality_for_entropy": 1000000,
+            "maximum_rare_categories": 1000,
+            "maximum_missingness_pattern_rows": 1000000,
+            "maximum_missingness_pattern_columns": 64,
+            "maximum_pairwise_missingness_columns": 200,
+            "maximum_missingness_patterns": 1000,
+            "row_completeness_chunk_size": 100000,
+            "histogram_bins": 1000,
+            "maximum_histogram_bins": 1000,
+        }
+        for field_name, maximum in maximums.items():
+            if getattr(self, field_name) > maximum:
+                raise ValueError(f"{field_name} must not exceed {maximum}")
+        if isinstance(self.variance_ddof, bool) or not isinstance(self.variance_ddof, int) or self.variance_ddof < 0:
+            raise ValueError("variance_ddof must be a non-negative integer")
+        if self.histogram_bins > self.maximum_histogram_bins:
+            raise ValueError("histogram_bins must not exceed maximum_histogram_bins")
+        for field_name in ("rare_category_max_percentage", "skewness_threshold"):
+            value = getattr(self, field_name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                raise ValueError(f"{field_name} must be finite")
+        if not 0.0 <= self.rare_category_max_percentage <= 100.0:
+            raise ValueError("rare_category_max_percentage must be within [0, 100]")
+        if self.skewness_threshold < 0.0:
+            raise ValueError("skewness_threshold must be non-negative")
+        if (
+            isinstance(self.rare_category_max_count, bool)
+            or not isinstance(self.rare_category_max_count, int)
+            or self.rare_category_max_count < 0
+        ):
+            raise ValueError("rare_category_max_count must be a non-negative integer")
 
 
 def sanitize_error_message(exc: Exception, *, max_length: int = 300) -> str:

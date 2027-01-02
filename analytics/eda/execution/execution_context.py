@@ -52,6 +52,13 @@ class EDAExecutionContext:
             name: meta.model_copy(deep=True)
             for name, meta in sorted(table_metadata.items())
         }
+        self._table_column_names = {
+            name: tuple(column.name for column in metadata.column_schema)
+            for name, metadata in self._table_metadata.items()
+        }
+        self._table_column_name_sets = {
+            name: set(names) for name, names in self._table_column_names.items()
+        }
         self._column_metadata: dict[str, dict[str, ColumnRoleAssessment]] = {
             tname: {
                 cname: role.model_copy(deep=True)
@@ -66,6 +73,9 @@ class EDAExecutionContext:
         # Bounded per-execution active cache (never global, FIFO evicted).
         self._active_tables: OrderedDict[str, pd.DataFrame] = OrderedDict()
         self._load_counts: dict[str, int] = {}
+        self._table_load_errors: dict[str, Exception] = {}
+        self._family_results: dict[str, list[dict[str, Any]]] = {}
+        self._result_index: dict[tuple[str, str, str], dict[str, Any]] = {}
 
     @property
     def analysis_plan(self) -> AnalysisPlanReport:
@@ -91,6 +101,69 @@ class EDAExecutionContext:
     def load_counts(self) -> dict[str, int]:
         """Return per-table load count diagnostics for this execution."""
         return dict(sorted(self._load_counts.items()))
+
+    def numeric_config(self) -> dict[str, object]:
+        return {
+            "quantile_interpolation": self.config.quantile_interpolation,
+            "variance_ddof": self.config.variance_ddof,
+            "minimum_rows_for_skewness": self.config.minimum_rows_for_skewness,
+            "minimum_rows_for_kurtosis": self.config.minimum_rows_for_kurtosis,
+            "maximum_tied_modes": self.config.maximum_tied_modes,
+        }
+
+    def categorical_config(self) -> dict[str, object]:
+        return {
+            "top_n_categories": self.config.top_n_categories,
+            "rare_category_max_count": self.config.rare_category_max_count,
+            "rare_category_max_percentage": self.config.rare_category_max_percentage,
+            "maximum_cardinality_for_entropy": self.config.maximum_cardinality_for_entropy,
+            "maximum_rare_categories": self.config.maximum_rare_categories,
+        }
+
+    def missingness_config(self) -> dict[str, object]:
+        return {
+            "maximum_missingness_pattern_rows": self.config.maximum_missingness_pattern_rows,
+            "maximum_missingness_pattern_columns": self.config.maximum_missingness_pattern_columns,
+            "maximum_pairwise_missingness_columns": self.config.maximum_pairwise_missingness_columns,
+            "maximum_missingness_patterns": self.config.maximum_missingness_patterns,
+            "row_completeness_chunk_size": self.config.row_completeness_chunk_size,
+        }
+
+    def distribution_config(self) -> dict[str, object]:
+        return {
+            "histogram_bins": self.config.histogram_bins,
+            "maximum_histogram_bins": self.config.maximum_histogram_bins,
+            "skewness_threshold": self.config.skewness_threshold,
+        }
+
+    def add_family_result(
+        self,
+        family: str,
+        result: dict[str, Any],
+        *,
+        table: str,
+        column: str | None,
+    ) -> None:
+        if family not in {"numerical_descriptive", "categorical_descriptive", "missingness", "distribution"}:
+            raise ValueError(f"Unknown descriptive result family '{family}'.")
+        key = (family, table, column or "")
+        if key in self._result_index:
+            raise ValueError(f"Duplicate result for {family} on table '{table}' column '{column}'.")
+        self._result_index[key] = result
+        self._family_results.setdefault(family, []).append(result)
+
+    def get_cached_result(self, family: str, table: str, column: str) -> dict[str, Any] | None:
+        record = self._result_index.get((family, table, column))
+        if record is None:
+            return None
+        result = record.get("result")
+        return result if isinstance(result, dict) else None
+
+    def family_results(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            family: list(results)
+            for family, results in sorted(self._family_results.items())
+        }
 
     def get_table_metadata(self, table_name: str) -> PreparedTableManifest:
         if table_name not in self._table_metadata:
@@ -143,7 +216,7 @@ class EDAExecutionContext:
             meta = self._table_metadata.get(table_name)
             if meta is None:
                 continue
-            schema_names = {col.name for col in meta.column_schema}
+            schema_names = self._table_column_name_sets[table_name]
             for column_name in columns:
                 if column_name not in schema_names:
                     errors.append(
@@ -165,11 +238,28 @@ class EDAExecutionContext:
         if table_name in self._active_tables:
             self._active_tables.move_to_end(table_name)
             return self._active_tables[table_name]
+        if table_name in self._table_load_errors:
+            previous_error = self._table_load_errors[table_name]
+            raise EDAFailureError(
+                "Prepared table access",
+                f"previous loading of table '{table_name}' failed",
+                cause=previous_error,
+            ) from previous_error
 
         while len(self._active_tables) >= self.config.max_loaded_tables:
             self._active_tables.popitem(last=False)
 
-        dataframe = self._reader.load_table(table_name)
+        try:
+            dataframe = self._reader.load_table(table_name)
+        except Exception as exc:
+            self._table_load_errors[table_name] = exc
+            raise
+        expected_columns = self._table_column_names[table_name]
+        if tuple(dataframe.columns) != expected_columns:
+            raise EDAFailureError(
+                "Prepared table validation",
+                f"loaded table '{table_name}' columns do not match authoritative prepared-data metadata",
+            )
         self._active_tables[table_name] = dataframe
         self._load_counts[table_name] = self._load_counts.get(table_name, 0) + 1
         return dataframe

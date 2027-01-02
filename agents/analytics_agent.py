@@ -528,9 +528,10 @@ class AnalyticsAgent:
         eda_config: EDAExecutionConfig | None = None,
         dispatcher: AnalysisDispatcher | None = None,
         selected_tables: Sequence[str] | None = None,
+        selected_columns: dict[str, Sequence[str]] | None = None,
         stage_callback: Callable[[str, str], None] | None = None,
     ) -> dict[str, Any]:
-        """Execute Phase 3.1 EDA execution foundation over a planned run."""
+        """Execute descriptive EDA over a Phase 2 planned prepared-data run."""
         active_config = (
             eda_config
             if eda_config is not None
@@ -553,6 +554,7 @@ class AnalyticsAgent:
                 run_directory=run_directory,
                 expected_run_id=expected_run_id,
                 selected_tables=selected_tables,
+                selected_columns=selected_columns,
                 stage_callback=stage_callback,
             )
         except EDAFailureError as exc:

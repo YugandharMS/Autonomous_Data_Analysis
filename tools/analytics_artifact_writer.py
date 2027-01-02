@@ -9,7 +9,15 @@ from pydantic import ValidationError
 
 from schemas.analysis_plan_schema import AnalysisPlanReport
 from schemas.analytics_schema import AnalyticsPreflightReport
-from schemas.eda_schema import EDAExecutionSummary, EDAManifest, EDARecordsArtifact
+from schemas.eda_schema import (
+    CategoricalResultsArtifact,
+    DistributionResultsArtifact,
+    EDAExecutionSummary,
+    EDAManifest,
+    EDARecordsArtifact,
+    MissingnessResultsArtifact,
+    NumericalResultsArtifact,
+)
 from tools.file_manager import FileManager
 
 
@@ -175,8 +183,9 @@ def write_eda_artifacts(
     eda_manifest: EDAManifest,
     execution_summary: EDAExecutionSummary,
     execution_records: EDARecordsArtifact,
+    family_results: dict[str, list[dict[str, object]]] | None = None,
 ) -> dict[str, str]:
-    """Validate, atomically persist, and register Phase 3.1 EDA artifacts."""
+    """Validate, atomically persist, and register Phase 3 EDA artifacts."""
     if not isinstance(file_manager, FileManager):
         raise TypeError("file_manager must be a FileManager instance")
     if not isinstance(eda_manifest, EDAManifest):
@@ -190,13 +199,102 @@ def write_eda_artifacts(
         validated_manifest = EDAManifest.model_validate(eda_manifest.model_dump(mode="json"))
         validated_summary = EDAExecutionSummary.model_validate(execution_summary.model_dump(mode="json"))
         validated_records = EDARecordsArtifact.model_validate(execution_records.model_dump(mode="json"))
-    except ValidationError as exc:
+        raw_results = family_results or {}
+        supported_families = {
+            "numerical_descriptive",
+            "categorical_descriptive",
+            "missingness",
+            "distribution",
+        }
+        unknown_families = set(raw_results) - supported_families
+        if unknown_families:
+            raise ValueError(f"Unknown EDA result family '{sorted(unknown_families)[0]}'")
+        validated_results = {
+            "numerical_results": NumericalResultsArtifact(
+                run_id=validated_manifest.run_id,
+                results=raw_results.get("numerical_descriptive", []),
+            ),
+            "categorical_results": CategoricalResultsArtifact(
+                run_id=validated_manifest.run_id,
+                results=raw_results.get("categorical_descriptive", []),
+            ),
+            "missingness_results": MissingnessResultsArtifact(
+                run_id=validated_manifest.run_id,
+                results=raw_results.get("missingness", []),
+            ),
+            "distribution_results": DistributionResultsArtifact(
+                run_id=validated_manifest.run_id,
+                results=raw_results.get("distribution", []),
+            ),
+        }
+    except (ValidationError, TypeError, ValueError) as exc:
         raise AnalyticsArtifactWriterError(
             f"EDA artifacts failed schema validation prior to persistence: {exc}"
         ) from exc
 
     if not (validated_manifest.run_id == validated_summary.run_id == validated_records.run_id):
         raise AnalyticsArtifactWriterError("EDA artifact run IDs must all match")
+    records_by_id = {record.task_id: record for record in validated_records.records}
+    seen_result_ids: set[str] = set()
+    for family, artifact in (
+        ("numerical_descriptive", validated_results["numerical_results"]),
+        ("categorical_descriptive", validated_results["categorical_results"]),
+        ("missingness", validated_results["missingness_results"]),
+        ("distribution", validated_results["distribution_results"]),
+    ):
+        for result_record in artifact.results:
+            execution_record = records_by_id.get(result_record.task_id)
+            if result_record.run_id != validated_manifest.run_id:
+                raise AnalyticsArtifactWriterError("EDA result run IDs must match the manifest")
+            if result_record.result_id in seen_result_ids:
+                raise AnalyticsArtifactWriterError("EDA result IDs must be unique")
+            seen_result_ids.add(result_record.result_id)
+            if (
+                execution_record is None
+                or execution_record.status != "success"
+                or execution_record.analysis_family != family
+                or result_record.table not in execution_record.target_tables
+            ):
+                raise AnalyticsArtifactWriterError(
+                    f"EDA result '{result_record.result_id}' does not reference a successful matching task and table"
+                )
+            artifact_key = {
+                "numerical_descriptive": "numerical_results",
+                "categorical_descriptive": "categorical_results",
+                "missingness": "missingness_results",
+                "distribution": "distribution_results",
+            }[family]
+            expected_artifact = getattr(validated_manifest.output_artifacts, artifact_key)
+            if (
+                execution_record.result_payload is None
+                or execution_record.result_payload.get("result_id") != result_record.result_id
+                or execution_record.result_payload.get("artifact") != expected_artifact
+            ):
+                raise AnalyticsArtifactWriterError(
+                    f"EDA result '{result_record.result_id}' does not match its execution-record reference"
+                )
+            if result_record.column is not None and result_record.column not in execution_record.target_columns.get(
+                result_record.table, []
+            ):
+                raise AnalyticsArtifactWriterError(
+                    f"EDA result '{result_record.result_id}' references a column outside its execution task"
+                )
+    results_by_task = {
+        result_record.task_id: result_record
+        for artifact in validated_results.values()
+        for result_record in artifact.results
+    }
+    for record in validated_records.records:
+        if record.status == "success" and record.analysis_family in supported_families:
+            result_record = results_by_task.get(record.task_id)
+            if (
+                result_record is None
+                or record.result_payload is None
+                or record.result_payload.get("result_id") != result_record.result_id
+            ):
+                raise AnalyticsArtifactWriterError(
+                    f"Successful descriptive task '{record.task_id}' has no matching family result"
+                )
 
     run_dir, run_manifest, existing_artifacts = _load_registration_manifest(
         run_directory=run_directory,
@@ -219,6 +317,15 @@ def write_eda_artifacts(
             validated_records.model_dump(mode="json"),
             overwrite=True,
         )
+        result_paths: dict[str, Path] = {}
+        for result_name, artifact in validated_results.items():
+            relative_path = getattr(outputs, result_name)
+            result_paths[result_name] = file_manager.write_json(
+                run_dir,
+                relative_path,
+                artifact.model_dump(mode="json"),
+                overwrite=True,
+            )
         manifest_path = file_manager.write_json(
             run_dir,
             outputs.eda_manifest,
@@ -244,6 +351,11 @@ def write_eda_artifacts(
         "path": outputs.analysis_execution_records,
         "format": "json",
     }
+    for result_name in validated_results:
+        updated_artifacts[result_name] = {
+            "path": getattr(outputs, result_name),
+            "format": "json",
+        }
     updated["artifacts"] = updated_artifacts
     try:
         registered_path = file_manager.write_json(
@@ -257,9 +369,11 @@ def write_eda_artifacts(
             "EDA artifacts were written but run_manifest.json registration failed"
         ) from exc
 
-    return {
+    result = {
         "eda_manifest": str(manifest_path),
         "eda_execution_summary": str(summary_path),
         "analysis_execution_records": str(records_path),
         "run_manifest": str(registered_path),
     }
+    result.update({name: str(path) for name, path in result_paths.items()})
+    return result

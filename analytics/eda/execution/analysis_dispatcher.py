@@ -1,8 +1,7 @@
-"""Lightweight routing registry for Phase 3.1+ EDA analysis families.
+"""Routing registry for EDA analysis families.
 
-Phase 3.1 intentionally registers zero statistical analysis handlers by default.
-Unsupported tasks are routed safely to a ``skipped`` execution record rather than
-returning placeholder or fabricated results.
+Unsupported tasks are routed safely to a ``skipped`` execution record rather
+than returning placeholder or fabricated results.
 """
 
 from __future__ import annotations
@@ -11,7 +10,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from schemas.eda_schema import EDAErrorInfo, EDAExecutionMode, EDAExecutionRecord, EDATaskSpec
+from schemas.eda_schema import (
+    EDAErrorInfo,
+    EDAExecutionMode,
+    EDAExecutionRecord,
+    EDAExecutionStatus,
+    EDATaskSpec,
+)
 
 from .execution_context import EDAExecutionContext
 from .execution_status import build_execution_record, sanitize_error_message
@@ -36,7 +41,7 @@ SUPPORTED_FUTURE_FAMILIES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class HandlerResult:
-    """Structured return contract for future Phase 3.2+ analysis handlers."""
+    """Structured return contract for implemented EDA analysis handlers."""
 
     result_payload: dict[str, object] | None = None
     execution_mode: EDAExecutionMode = "exact"
@@ -44,6 +49,20 @@ class HandlerResult:
     algorithm_version: str | None = None
     warnings: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
+    status: EDAExecutionStatus = "success"
+    skip_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.status == "skipped":
+            if not self.skip_reason or self.result_payload is not None:
+                raise ValueError("skipped handler results require a reason and no result payload")
+        elif (
+            self.status != "success"
+            or self.skip_reason is not None
+            or self.result_payload is None
+            or self.execution_mode == "not_executed"
+        ):
+            raise ValueError("handler results must be success or skipped with a valid reason")
 
 
 AnalysisHandler = Callable[[EDATaskSpec, EDAExecutionContext], HandlerResult]
@@ -97,12 +116,14 @@ class AnalysisDispatcher:
         self,
         task: EDATaskSpec,
         context: EDAExecutionContext,
+        *,
+        references_validated: bool = False,
     ) -> EDAExecutionRecord:
         """Validate references, route ``task``, and return a validated execution record."""
         file_refs = context.prepared_file_references(task.table_scope)
         manifest_ref = context.source_artifacts.prepared_data_manifest
 
-        ref_errors = context.validate_references(
+        ref_errors = [] if references_validated else context.validate_references(
             table_scope=task.table_scope,
             required_columns=task.required_columns,
         )
@@ -131,7 +152,7 @@ class AnalysisDispatcher:
                 prepared_file_references=file_refs,
                 skip_reason=(
                     f"Analysis family '{task.analysis_family}' has no registered implementation "
-                    "in Phase 3.1 (EDA execution foundation)."
+                    "in the current EDA phase."
                 ),
                 execution_mode="not_executed",
             )
@@ -161,6 +182,21 @@ class AnalysisDispatcher:
             )
 
         duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
+        if outcome.status == "skipped":
+            return build_execution_record(
+                task=task,
+                status="skipped",
+                run_id=context.run_id,
+                prepared_data_manifest_ref=manifest_ref,
+                prepared_file_references=file_refs,
+                skip_reason=outcome.skip_reason,
+                warnings=outcome.warnings,
+                limitations=outcome.limitations,
+                duration_ms=duration_ms,
+                execution_mode="not_executed",
+                algorithm_id=outcome.algorithm_id or registered.algorithm_id,
+                algorithm_version=outcome.algorithm_version or registered.algorithm_version,
+            )
         return build_execution_record(
             task=task,
             status="success",

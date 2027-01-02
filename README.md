@@ -16,6 +16,46 @@ Autonomous Data Analysis is a Python project for deterministic data profiling wi
 
 Other analytics/agent modules exist in the repository, but Agent 1 is the currently integrated profiling and interpretation workflow; the project is not yet a complete end-to-end multi-agent analytics platform.
 
+### Agent 2 descriptive EDA
+
+The analytics API can execute Agent 2 Phase 3.2 after a prepared-data run and
+Phase 2 analysis plan exist. It performs numerical and categorical summaries,
+missingness/completeness analysis, and bounded histograms from the prepared
+Parquet tables. Conditional Phase 2 candidates are excluded by default. EDA
+artifacts are written under `agent_2/eda/` and registered in `run_manifest.json`.
+This phase does not implement outlier, temporal, correlation, grouped, or
+business-finding analysis.
+
+The effective `EDAExecutionConfig` is recorded in the EDA manifest and execution
+summary. Phase 3.2 calculation defaults are:
+
+| Area | Setting | Default |
+| --- | --- | ---: |
+| Numerical | `quantile_interpolation` | `linear` |
+| Numerical | `variance_ddof` | `1` |
+| Numerical | `minimum_rows_for_skewness` | `3` |
+| Numerical | `minimum_rows_for_kurtosis` | `4` |
+| Numerical | `maximum_tied_modes` | `5` |
+| Categorical | `top_n_categories` | `10` |
+| Categorical | `rare_category_max_count` | `5` |
+| Categorical | `rare_category_max_percentage` | `1.0` |
+| Categorical | `maximum_cardinality_for_entropy` | `10000` |
+| Categorical | `maximum_rare_categories` | `100` |
+| Missingness | `maximum_missingness_pattern_rows` | `10000` |
+| Missingness | `maximum_missingness_pattern_columns` | `20` |
+| Missingness | `maximum_pairwise_missingness_columns` | `50` |
+| Missingness | `maximum_missingness_patterns` | `20` |
+| Missingness | `row_completeness_chunk_size` | `10000` |
+| Distribution | `histogram_bins` | `20` |
+| Distribution | `maximum_histogram_bins` | `100` |
+| Distribution | `skewness_threshold` | `0.5` |
+
+Numerical and categorical selection uses Phase 2 column roles and prepared
+schema metadata. Identifier and relationship-key columns, temporal columns,
+geographic coordinates, postal identifiers, and unclassified columns are not
+silently treated as ordinary measurements or categories. Missingness remains
+descriptive and does not infer a missing-data mechanism.
+
 ## Project layout
 
 ```text
